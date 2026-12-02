@@ -33,11 +33,15 @@ config_dir="$config_home/nostr-agent-bridge"
 state_dir="$state_home/nostr-agent-bridge"
 unit_dir="$config_home/systemd/user"
 
-install -d -m 0755 "$install_dir" "$unit_dir"
+install -d -m 0755 "$install_dir" "$install_dir/examples" "$unit_dir"
 install -d -m 0700 "$config_dir" "$state_dir"
 
 for file in nostr_bot.py totp_util.py model_routing.json requirements.txt LICENSE; do
   install -m 0644 "$src/$file" "$install_dir/$file"
+done
+install -m 0755 "$src/init_bridge.py" "$install_dir/init_bridge.py"
+for file in "$src"/examples/*.py; do
+  install -m 0755 "$file" "$install_dir/examples/$(basename -- "$file")"
 done
 
 if [[ "${NAB_SKIP_VENV:-0}" != 1 ]]; then
@@ -117,7 +121,8 @@ if (( enable_now )); then
   }
   systemctl --user enable --now nostr-agent-bridge.service
 else
-  echo "Installed. After configuring the env file, run:"
-  echo "  ${EDITOR:-editor} $config_dir/model-routing.json"
+  echo "Installed. Next, run the interactive setup helper (or edit $config_dir/env manually):"
+  echo "  $install_dir/.venv/bin/python $install_dir/init_bridge.py"
+  echo "  $install_dir/.venv/bin/python $install_dir/nostr_bot.py --send-hello"
   echo "  systemctl --user enable --now nostr-agent-bridge.service"
 fi

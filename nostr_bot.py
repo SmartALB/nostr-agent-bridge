@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import hashlib
 import json
@@ -123,6 +124,13 @@ PUBLISH_NOSTR_PROFILE = os.environ.get("NOSTR_PUBLISH_PROFILE", "0").strip().low
     "true",
     "yes",
 )
+PUBLISH_DM_RELAYS = os.environ.get("NOSTR_PUBLISH_DM_RELAYS", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+)
+UNAUTHORIZED_LOG_INTERVAL_SECONDS = 60.0
+UNAUTHORIZED_LOG_MAX_ENTRIES = 256
 NEED_ADMIN_RE = re.compile(r"\[\[NEED_ADMIN:\s*(.+?)\s*\]\]", re.S)
 
 
@@ -1242,7 +1250,33 @@ class NostrAgentBridge:
         self._pending_admin: dict[str, tuple[str, float, str | None, str]] = {}
         self._stop_event = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
+        self._unauthorized_log_times: dict[str, float] = {}
         self._restore_pending_admin()
+        self._restore_admin_lockout()
+
+    def _log_unauthorized_sender(self, sender: ns.PublicKey, protocol: str) -> None:
+        """Log unauthorized senders with bounded memory and per-sender rate limiting."""
+        now = time.monotonic()
+        sender_hex = sender.to_hex()
+        last = self._unauthorized_log_times.get(sender_hex)
+        if last is not None and (now - last) < UNAUTHORIZED_LOG_INTERVAL_SECONDS:
+            return
+        if (
+            sender_hex not in self._unauthorized_log_times
+            and len(self._unauthorized_log_times) >= UNAUTHORIZED_LOG_MAX_ENTRIES
+        ):
+            cutoff = now - UNAUTHORIZED_LOG_INTERVAL_SECONDS
+            stale = [k for k, ts in self._unauthorized_log_times.items() if ts < cutoff]
+            for k in stale:
+                self._unauthorized_log_times.pop(k, None)
+            if len(self._unauthorized_log_times) >= UNAUTHORIZED_LOG_MAX_ENTRIES:
+                return
+        self._unauthorized_log_times[sender_hex] = now
+        log.warning(
+            "Ignored %s message from unauthorized pubkey %s… (not in NOSTR_ALLOWED_PUBKEYS).",
+            protocol,
+            sender.to_bech32()[:16],
+        )
 
     def _is_owner(self, sender: ns.PublicKey) -> bool:
         return sender.to_hex() == self.owner_pubkey
@@ -1319,40 +1353,128 @@ class NostrAgentBridge:
             self._pending_admin.pop(sender_hex, None)
         save_bot_state({"pending_admin": self._pending_admin_payload()})
 
+    def _restore_admin_lockout(self) -> None:
+        state = load_bot_state()
+        now = time.time()
+        raw_until = state.get("admin_lockout_until", 0.0)
+        try:
+            lockout_until = float(raw_until)
+        except (TypeError, ValueError):
+            lockout_until = 0.0
+        self._admin_lockout_until = lockout_until if lockout_until > now else 0.0
+
+        raw_fails = state.get("admin_fail_timestamps", [])
+        fails: deque[float] = deque()
+        if isinstance(raw_fails, list):
+            for item in raw_fails:
+                try:
+                    ts = float(item)
+                except (TypeError, ValueError):
+                    continue
+                if now - ts <= 600 and ts <= now + 60:
+                    fails.append(ts)
+        self._admin_fails = fails
+
+    def _save_admin_lockout(self) -> None:
+        save_bot_state(
+            {
+                "admin_lockout_until": self._admin_lockout_until,
+                "admin_fail_timestamps": list(self._admin_fails),
+            }
+        )
+
     def _consume_totp_step(self, sender_hex: str, matched_step: int) -> None:
-        """Atomically persist TOTP replay protection and pending removal."""
+        """Atomically persist TOTP replay protection, pending removal, and lockout reset."""
         self._pending_admin.pop(sender_hex, None)
+        self._admin_fails.clear()
+        self._admin_lockout_until = 0.0
         save_bot_state(
             {
                 "pending_admin": self._pending_admin_payload(),
                 "last_used_totp_step": matched_step,
+                "admin_lockout_until": 0.0,
+                "admin_fail_timestamps": [],
             }
         )
 
-    async def publish_profile_and_relays(self) -> None:
+    async def publish_profile_and_relays(
+        self,
+        *,
+        publish_profile: bool | None = None,
+        publish_dm_relays: bool | None = None,
+    ) -> None:
+        want_profile = PUBLISH_NOSTR_PROFILE if publish_profile is None else publish_profile
+        want_dm_relays = PUBLISH_DM_RELAYS if publish_dm_relays is None else publish_dm_relays
+        if not (want_profile or want_dm_relays):
+            return
         ok_timeout = timedelta(seconds=6)
         try:
-            meta = ns.Metadata.from_record(
-                ns.MetadataRecord(
-                    name=self.bot_name,
-                    display_name=self.bot_name,
-                    about="Self-hosted Nostr gateway for a local AI agent",
+            if want_profile:
+                meta = ns.Metadata.from_record(
+                    ns.MetadataRecord(
+                        name=self.bot_name,
+                        display_name=self.bot_name,
+                        about="Self-hosted Nostr gateway for a local AI agent",
+                    )
                 )
-            )
-            ev0 = meta.finalize(self.keys)
-            await asyncio.wait_for(self.client.send_event(ev0, ok_timeout=ok_timeout), timeout=10)
+                ev0 = meta.finalize(self.keys)
+                await asyncio.wait_for(self.client.send_event(ev0, ok_timeout=ok_timeout), timeout=10)
 
-            r_tags = [ns.Tag.parse(["r", url]) for url in self.relays]
-            ev10002 = ns.EventBuilder(ns.Kind(10002), "").tags(r_tags).finalize(self.keys)
-            await asyncio.wait_for(self.client.send_event(ev10002, ok_timeout=ok_timeout), timeout=10)
+                r_tags = [ns.Tag.parse(["r", url]) for url in self.relays]
+                ev10002 = ns.EventBuilder(ns.Kind(10002), "").tags(r_tags).finalize(self.keys)
+                await asyncio.wait_for(self.client.send_event(ev10002, ok_timeout=ok_timeout), timeout=10)
 
-            dm_tags = [ns.Tag.parse(["relay", url]) for url in self.relays]
-            ev10050 = ns.EventBuilder(ns.Kind(10050), "").tags(dm_tags).finalize(self.keys)
-            await asyncio.wait_for(self.client.send_event(ev10050, ok_timeout=ok_timeout), timeout=10)
+            if want_dm_relays or want_profile:
+                dm_tags = [ns.Tag.parse(["relay", url]) for url in self.relays]
+                ev10050 = ns.EventBuilder(ns.Kind(10050), "").tags(dm_tags).finalize(self.keys)
+                await asyncio.wait_for(self.client.send_event(ev10050, ok_timeout=ok_timeout), timeout=10)
 
-            log.info("Published profile (kind:0) and relay lists (kind:10002/10050).")
+            if want_profile:
+                log.info("Published profile (kind:0) and relay lists (kind:10002/10050).")
+            else:
+                log.info("Published DM relay list (kind:10050).")
         except Exception as exc:
             log.warning("Could not fully publish profile and relay lists: %s", exc)
+
+    async def send_hello_to_owner(self, message: str | None = None) -> bool:
+        """Connect to relays, publish configured relay metadata, and send one NIP-17 hello DM."""
+        owner = ns.PublicKey.parse(self.owner_pubkey)
+        text = (message or "").strip() or (
+            f"{self.bot_name} is online. Reply here to start a session."
+        )
+        for url in self.relays:
+            await self.client.add_relay(ns.RelayUrl.parse(url))
+        try:
+            await self.client.connect(timedelta(seconds=5))
+            relays_map = await self.client.relays()
+            connected = sum(
+                1 for relay in relays_map.values() if "CONNECTED" in str(relay.status()).upper()
+            )
+            log.info("Relay status: %d/%d connected", connected, len(relays_map))
+            if PUBLISH_NOSTR_PROFILE or PUBLISH_DM_RELAYS:
+                await self.publish_profile_and_relays()
+            ok_timeout = timedelta(seconds=8)
+            rumor = (
+                ns.EventBuilder(ns.Kind(14), text)
+                .tags([ns.Tag.public_key(owner)])
+                .finalize_unsigned(self.bot_pk)
+            )
+            gw = ns.nip59_make_gift_wrap(self.keys, owner, rumor)
+            out = await asyncio.wait_for(
+                self.client.send_event(gw, ok_timeout=ok_timeout), timeout=12
+            )
+            ok_relays = [str(u) for u in out.success]
+            if ok_relays:
+                log.info(
+                    "Sent initial NIP-17 hello DM (ok=%s) to %s…",
+                    ok_relays,
+                    owner.to_bech32()[:16],
+                )
+                return True
+            log.error("Failed to deliver initial NIP-17 hello DM to any relay.")
+            return False
+        finally:
+            await self.client.shutdown()
 
     async def send_reply(self, recipient: ns.PublicKey, text: str, protocol: str) -> None:
         ok_timeout = timedelta(seconds=8)
@@ -1737,7 +1859,7 @@ class NostrAgentBridge:
                 protocol,
             )
             return False
-        now = time.monotonic()
+        now = time.time()
         if now < self._admin_lockout_until:
             rem = int(self._admin_lockout_until - now) + 1
             await self.send_reply(sender, f"🔒 Admin access is temporarily locked ({rem}s).", protocol)
@@ -1764,6 +1886,7 @@ class NostrAgentBridge:
                 self._admin_lockout_until = now + ADMIN_LOCKOUT_SECONDS
                 self._admin_fails.clear()
                 self._clear_pending_admin(sender.to_hex())
+                self._save_admin_lockout()
                 log.warning(
                     "Admin 2FA locked for %ds after too many failed attempts.",
                     ADMIN_LOCKOUT_SECONDS,
@@ -1774,11 +1897,11 @@ class NostrAgentBridge:
                     protocol,
                 )
             else:
+                self._save_admin_lockout()
                 log.warning("Invalid or already used admin 2FA code.")
                 await self.send_reply(sender, "❌ Invalid or already used 2FA code.", protocol)
             return False
 
-        self._admin_fails.clear()
         self._consume_totp_step(sender.to_hex(), matched_step)
         log.info(
             "Admin 2FA accepted (step=%d, request=%s, %s)",
@@ -2114,7 +2237,10 @@ class NostrAgentBridge:
                 return
             sender = event.author()
             sender_hex = sender.to_hex()
-            if sender_hex == self.bot_hex or sender_hex not in self.allowed_pubkeys:
+            if sender_hex == self.bot_hex:
+                return
+            if sender_hex not in self.allowed_pubkeys:
+                self._log_unauthorized_sender(sender, "nip04")
                 return
             created = event.created_at().as_secs()
             if created < self.started_at - 15:
@@ -2141,7 +2267,10 @@ class NostrAgentBridge:
                 return
             sender = unwrapped.sender()
             sender_hex = sender.to_hex()
-            if sender_hex == self.bot_hex or sender_hex not in self.allowed_pubkeys:
+            if sender_hex == self.bot_hex:
+                return
+            if sender_hex not in self.allowed_pubkeys:
+                self._log_unauthorized_sender(sender, "nip17")
                 return
             rumor = unwrapped.rumor()
             if rumor.kind().as_u16() != 14:
@@ -2200,7 +2329,7 @@ class NostrAgentBridge:
             log.info("Listening strictly for NIP-17 DMs (NIP-04 disabled)…")
         else:
             log.info("Listening for NIP-04 and NIP-17 DMs…")
-        if PUBLISH_NOSTR_PROFILE:
+        if PUBLISH_NOSTR_PROFILE or PUBLISH_DM_RELAYS:
             self._spawn(self.publish_profile_and_relays())
         stream = self.client.notifications()
         while not self._stop_event.is_set():
@@ -2228,35 +2357,52 @@ class NostrAgentBridge:
         await self.client.shutdown()
 
 
-async def main_async() -> int:
-    load_env_file(ENV_FILE)
-    if AGENT_BACKEND not in {"agy", "command"}:
-        log.error("AGENT_BACKEND must be 'agy' or 'command'.")
-        return 1
-    placeholder_models = sorted(
-        name
-        for name, (model_id, _label) in MODEL_PRESETS.items()
-        if model_id and model_id.startswith("example-")
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Self-hosted Nostr NIP-17 AI agent bridge.")
+    parser.add_argument(
+        "--send-hello",
+        action="store_true",
+        help="Send one initial NIP-17 hello DM to NOSTR_OWNER_PUBKEY and exit.",
     )
-    if placeholder_models:
-        log.error(
-            "Model routing contains nonfunctional example IDs (%s). "
-            "Adapt %s to the agent backend.",
-            ", ".join(placeholder_models),
-            ROUTING_CONFIG_FILE,
+    parser.add_argument(
+        "--hello-message",
+        default=None,
+        help="Optional custom text used with --send-hello.",
+    )
+    return parser
+
+
+async def main_async(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    load_env_file(ENV_FILE)
+    if not args.send_hello:
+        if AGENT_BACKEND not in {"agy", "command"}:
+            log.error("AGENT_BACKEND must be 'agy' or 'command'.")
+            return 1
+        placeholder_models = sorted(
+            name
+            for name, (model_id, _label) in MODEL_PRESETS.items()
+            if model_id and model_id.startswith("example-")
         )
-        return 1
-    if AGENT_BACKEND == "agy" and not (
-        os.path.isfile(AGY_BIN) and os.access(AGY_BIN, os.X_OK)
-    ):
-        log.error("AGY_BIN is missing or not executable: %s", AGY_BIN)
-        return 1
-    if AGENT_BACKEND == "command" and not AGENT_COMMAND:
-        log.error("AGENT_COMMAND is missing for AGENT_BACKEND=command.")
-        return 1
-    if ADMIN_ENABLED and not admin_backend_ready():
-        log.error("Admin mode is enabled, but the admin backend is not configured securely.")
-        return 1
+        if placeholder_models:
+            log.error(
+                "Model routing contains nonfunctional example IDs (%s). "
+                "Adapt %s to the agent backend.",
+                ", ".join(placeholder_models),
+                ROUTING_CONFIG_FILE,
+            )
+            return 1
+        if AGENT_BACKEND == "agy" and not (
+            os.path.isfile(AGY_BIN) and os.access(AGY_BIN, os.X_OK)
+        ):
+            log.error("AGY_BIN is missing or not executable: %s", AGY_BIN)
+            return 1
+        if AGENT_BACKEND == "command" and not AGENT_COMMAND:
+            log.error("AGENT_COMMAND is missing for AGENT_BACKEND=command.")
+            return 1
+        if ADMIN_ENABLED and not admin_backend_ready():
+            log.error("Admin mode is enabled, but the admin backend is not configured securely.")
+            return 1
     nsec = os.environ.get("NOSTR_BOT_NSEC", "").strip()
     if not nsec:
         log.error("NOSTR_BOT_NSEC is not set (expected in %s).", ENV_FILE)
@@ -2282,7 +2428,7 @@ async def main_async() -> int:
     if owner_hex not in allowed:
         log.error("NOSTR_OWNER_PUBKEY is not included in NOSTR_ALLOWED_PUBKEYS.")
         return 1
-    if migrate_legacy_ai_state(owner_hex):
+    if not args.send_hello and migrate_legacy_ai_state(owner_hex):
         log.info("Assigned shared legacy AI state to the owner.")
 
     relays = parse_relays(os.environ.get("NOSTR_RELAYS", ""))
@@ -2300,6 +2446,9 @@ async def main_async() -> int:
         bot_name=bot_name,
         owner_pubkey=owner_hex,
     )
+    if args.send_hello:
+        delivered = await bot.send_hello_to_owner(args.hello_message)
+        return 0 if delivered else 1
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, bot.request_stop)

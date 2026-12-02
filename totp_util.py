@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import hmac
@@ -71,3 +72,36 @@ def build_otpauth_uri(
     label = quote(f"{issuer}:{account}")
     iss = quote(issuer)
     return f"otpauth://totp/{label}?secret={secret_b32}&issuer={iss}&algorithm=SHA1&digits=6&period={period}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Generate a TOTP secret and otpauth URI for admin mode.")
+    parser.add_argument(
+        "--generate",
+        action="store_true",
+        help="Generate a new Base32 TOTP secret and otpauth:// URI.",
+    )
+    parser.add_argument("--period", type=int, default=60, help="TOTP step period in seconds (default: 60).")
+    parser.add_argument("--account", default="admin", help="Account label for the otpauth URI.")
+    parser.add_argument("--issuer", default="Nostr-Agent-Bridge", help="Issuer label for the otpauth URI.")
+    args = parser.parse_args(argv)
+    if not args.generate:
+        parser.print_help()
+        return 0
+    if args.period < 15 or args.period > 300:
+        parser.error("--period must be between 15 and 300 seconds.")
+    secret = generate_base32_secret()
+    uri = build_otpauth_uri(secret, account=args.account, issuer=args.issuer, period=args.period)
+    print(f"NOSTR_ADMIN_TOTP_SECRET={secret}")
+    print(f"NOSTR_ADMIN_TOTP_PERIOD={args.period}")
+    print(f"OTPAUTH_URI={uri}")
+    if args.period != 30:
+        print(
+            "Note: Some authenticator apps hardcode 30-second periods. "
+            "Use a flexible app such as KeePassXC, KeePassDX, or Aegis, or re-run with --period 30."
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

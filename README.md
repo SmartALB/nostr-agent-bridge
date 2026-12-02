@@ -44,9 +44,13 @@ NIP-17 chat message, and the conversation may not become usable by this bridge.
 
 Treat an initial bot-to-owner NIP-17 DM as a deployment requirement when using
 Keychat. The bridge does not implement Keychat's separate Signal protocol, and
-Signal control packets must not be forwarded to the agent backend. Automated,
-persistently idempotent initial-contact delivery is not yet implemented in this
-alpha release.
+Signal control packets must not be forwarded to the agent backend. You can send
+that initial NIP-17 greeting once with `--send-hello`:
+
+```bash
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/nostr_bot.py --send-hello
+```
 
 This is observed Keychat interoperability behavior, not a requirement of the
 NIP-17 specification. See
@@ -65,20 +69,31 @@ Requirements:
 git clone https://github.com/SmartALB/nostr-agent-bridge.git
 cd nostr-agent-bridge
 ./install.sh
-$EDITOR ~/.config/nostr-agent-bridge/env
-$EDITOR ~/.config/nostr-agent-bridge/model-routing.json
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/init_bridge.py
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/nostr_bot.py --send-hello
 systemctl --user enable --now nostr-agent-bridge.service
 journalctl --user -u nostr-agent-bridge.service -f
 ```
 
+`init_bridge.py` generates a dedicated bot keypair, prints only the bot's `npub`
+(never the `nsec`), and writes `env` and `model-routing.json` with mode `0600`
+for a `claude`, `echo`, or `manual` preset. It refuses to overwrite an already
+configured `env` file unless `--force` is passed.
+
 The installer does not overwrite an existing environment file. It installs:
 
 ```text
-~/.local/share/nostr-agent-bridge/       code and virtual environment
+~/.local/share/nostr-agent-bridge/       code, init helper, examples, and venv
 ~/.config/nostr-agent-bridge/env         secrets and configuration (0600)
 ~/.local/state/nostr-agent-bridge/       state and SQLite databases (0700)
 ~/.config/systemd/user/                  user service
 ```
+
+By default, the bridge publishes its NIP-17 DM relay list (`kind:10050`,
+controlled by `NOSTR_PUBLISH_DM_RELAYS=1`) so clients can discover where to
+deliver DMs without publishing a public profile (`NOSTR_PUBLISH_PROFILE=0`).
 
 Before the first start, replace every `example-*` model ID in
 `model-routing.json` with IDs accepted by your backend. Startup fails closed
@@ -138,14 +153,14 @@ wrapper path:
 
 ```ini
 AGENT_BACKEND=command
-AGENT_COMMAND=/absolute/path/to/nostr-agent-bridge/examples/claude_backend.py
-AGENT_WORKDIR=/absolute/safe/working/directory
+AGENT_COMMAND=/home/YOUR_USER/.local/share/nostr-agent-bridge/examples/claude_backend.py
+AGENT_WORKDIR=/home/YOUR_USER/.local/state/nostr-agent-bridge
 ```
 
 If `claude` is not on the service `PATH`, include its absolute location:
 
 ```ini
-AGENT_COMMAND=/absolute/path/to/examples/claude_backend.py --claude-bin /absolute/path/to/claude
+AGENT_COMMAND=/home/YOUR_USER/.local/share/nostr-agent-bridge/examples/claude_backend.py --claude-bin /absolute/path/to/claude
 ```
 
 This example deliberately cannot perform tool actions. Do not reuse it as
@@ -167,8 +182,21 @@ AGENT_ADMIN_COMMAND=/absolute/path/to/a/restricted-admin-wrapper
 
 For the `agy` backend, `AGY_ADMIN_SETTINGS` must point to an existing restrictive
 settings profile instead. Startup fails if admin mode is enabled without its
-dedicated security profile. Approval applies to one stored task and is
-restricted to `NOSTR_OWNER_PUBKEY`.
+dedicated security profile. Approval applies to one stored task, is restricted
+to `NOSTR_OWNER_PUBKEY`, and persists lockouts after repeated failed attempts
+across service restarts.
+
+Generate a dedicated TOTP secret and `otpauth://` URI with:
+
+```bash
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/totp_util.py --generate
+```
+
+Because `NOSTR_ADMIN_TOTP_PERIOD` defaults to `60` seconds, use a flexible
+authenticator app that respects custom TOTP periods (such as **KeePassXC**,
+**KeePassDX**, or **Aegis**). If your authenticator app hardcodes 30-second
+codes, pass `--period 30` and set `NOSTR_ADMIN_TOTP_PERIOD=30`.
 
 ## Ideas, not core features
 
