@@ -339,6 +339,19 @@ class BitaxePluginTests(unittest.TestCase):
         self.assertIn("High ASIC temp: 66.5°C", text)
         self.assertIn("1d 1h 1m", text)
 
+    def test_plugin_requires_totp_subcommand_matching(self) -> None:
+        spec = plugin_runner.PluginSpec(
+            name="service-toggle",
+            triggers=("svc",),
+            command=(str(SERVICE_PLUGIN),),
+            requires_totp=False,
+            totp_subcommands=("start", "stop", "restart"),
+        )
+        self.assertFalse(plugin_runner.plugin_requires_totp(spec, "list"))
+        self.assertFalse(plugin_runner.plugin_requires_totp(spec, "status snowflake-proxy.service"))
+        self.assertTrue(plugin_runner.plugin_requires_totp(spec, "start snowflake-proxy.service"))
+        self.assertTrue(plugin_runner.plugin_requires_totp(spec, "RESTART snowflake-proxy.service"))
+
 
 if __name__ == "__main__":
     unittest.main()

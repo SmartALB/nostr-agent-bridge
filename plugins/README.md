@@ -17,9 +17,11 @@ the bridge runs with zero plugins active.
 - **No core command hijacking:** triggers cannot override reserved core commands
   (`status`, `help`, `model`, `route`, `reset`, `plugins`, `!admin`, etc.) or
   collide with another plugin.
-- **Built-in TOTP gating:** set `"requires_totp": true` on any side-effecting
-  plugin and the bridge enforces the same owner-only 6-digit TOTP approval,
-  replay protection, and persistent lockout used for admin mode.
+- **Built-in TOTP gating:** set `"requires_totp": true` to gate an entire
+  plugin, or `"totp_subcommands": ["start", "stop", "restart"]` to keep
+  read-only subcommands (like `status` or `list`) fast while enforcing owner-only
+  6-digit TOTP approval, replay protection, and persistent lockout for mutating
+  subcommands.
 - **Strict timeout:** plugins are terminated as a full process group if they
   exceed `timeout_seconds` (`1..120`, default `15`).
 

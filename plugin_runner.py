@@ -55,8 +55,20 @@ class PluginSpec:
     triggers: tuple[str, ...]
     command: tuple[str, ...]
     requires_totp: bool = False
+    totp_subcommands: tuple[str, ...] = ()
     timeout_seconds: int = 15
     workdir: str | None = None
+
+
+def plugin_requires_totp(spec: PluginSpec, plugin_args: str) -> bool:
+    """Return True if this plugin invocation requires a 6-digit TOTP approval."""
+    if spec.requires_totp:
+        return True
+    if not spec.totp_subcommands:
+        return False
+    parts = plugin_args.strip().casefold().split()
+    first_sub = parts[0] if parts else ""
+    return first_sub in spec.totp_subcommands
 
 
 def load_plugins_config(path: Path) -> tuple[list[PluginSpec], dict[str, PluginSpec]]:
@@ -124,6 +136,16 @@ def load_plugins_config(path: Path) -> tuple[list[PluginSpec], dict[str, PluginS
         if not isinstance(requires_totp, bool):
             raise ValueError(f"Plugin '{name}' requires_totp must be a boolean.")
 
+        raw_totp_subs = entry.get("totp_subcommands", [])
+        if not isinstance(raw_totp_subs, list) or not all(
+            isinstance(item, str) and item.strip() and " " not in item.strip()
+            for item in raw_totp_subs
+        ):
+            raise ValueError(
+                f"Plugin '{name}' totp_subcommands must be a list of single-word strings."
+            )
+        totp_subcommands = tuple(dict.fromkeys(item.strip().casefold() for item in raw_totp_subs))
+
         timeout = entry.get("timeout_seconds", 15)
         if not isinstance(timeout, int) or isinstance(timeout, bool) or not (1 <= timeout <= 120):
             raise ValueError(f"Plugin '{name}' timeout_seconds must be an integer between 1 and 120.")
@@ -138,6 +160,7 @@ def load_plugins_config(path: Path) -> tuple[list[PluginSpec], dict[str, PluginS
             triggers=tuple(triggers),
             command=tuple(raw_cmd),
             requires_totp=requires_totp,
+            totp_subcommands=totp_subcommands,
             timeout_seconds=timeout,
             workdir=workdir,
         )
@@ -318,13 +341,16 @@ def build_installed_plugin_entry(
     elif extra_arg.strip():
         raise ValueError(f"Plugin '{name}' does not accept extra arguments via chat.")
 
-    return {
+    entry: dict[str, Any] = {
         "name": name,
         "triggers": list(manifest["triggers"]),
         "command": command,
         "requires_totp": bool(manifest.get("requires_totp", False)),
         "timeout_seconds": int(manifest.get("timeout_seconds", 15)),
     }
+    if isinstance(manifest.get("totp_subcommands"), list) and manifest["totp_subcommands"]:
+        entry["totp_subcommands"] = list(manifest["totp_subcommands"])
+    return entry
 
 
 def enable_installed_plugin(

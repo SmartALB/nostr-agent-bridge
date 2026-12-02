@@ -76,6 +76,7 @@ from plugin_runner import (
     discover_installed_plugins,
     enable_installed_plugin,
     load_plugins_config,
+    plugin_requires_totp,
     run_plugin_sync,
 )
 from totp_util import verify_totp
@@ -2356,7 +2357,12 @@ class NostrAgentBridge:
                     return
                 lines = ["🔌 Enabled plugins:"]
                 for spec in active_plugins:
-                    lock = " (2FA)" if spec.requires_totp else ""
+                    if spec.requires_totp:
+                        lock = " (2FA)"
+                    elif spec.totp_subcommands:
+                        lock = f" (2FA: {', '.join(spec.totp_subcommands)})"
+                    else:
+                        lock = ""
                     lines.append(f"• {spec.name}{lock}: {', '.join(spec.triggers)}")
                 lines.append("\nManage: `plugins available`, `plugins enable <name>`, `plugins disable <name>`")
                 await self.send_reply(sender, "\n".join(lines), protocol)
@@ -2439,7 +2445,7 @@ class NostrAgentBridge:
         plugin_spec = getattr(self, "plugin_triggers", {}).get(first)
         if plugin_spec is not None:
             plugin_args = cleaned.split(None, 1)[1].strip() if len(parts) > 1 else ""
-            if plugin_spec.requires_totp:
+            if plugin_requires_totp(plugin_spec, plugin_args):
                 if not os.environ.get("NOSTR_ADMIN_TOTP_SECRET", "").strip():
                     await self.send_reply(
                         sender,

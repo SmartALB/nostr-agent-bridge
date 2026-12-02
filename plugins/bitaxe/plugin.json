@@ -5,6 +5,7 @@
   "executable": "bitaxe_plugin.py",
   "triggers": ["bitaxe", "/bitaxe"],
   "requires_totp": false,
+  "totp_subcommands": ["restart", "reboot", "neustart"],
   "timeout_seconds": 15,
   "required_arg_flag": "--host",
   "required_arg_pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}$",
