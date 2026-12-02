@@ -59,13 +59,12 @@ class GenericCommandBackendTests(unittest.TestCase):
 
 
 class EarlyEnvironmentLoadingTests(unittest.TestCase):
-    def test_environment_file_is_loaded_before_wol_import(self) -> None:
+    def test_environment_file_is_loaded_before_runtime_settings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env_file = Path(tmp) / "env"
             env_file.write_text(
                 "NOSTR_NIP17_ONLY=0\n"
-                "DESKTOP_MAC=02:00:00:00:00:01\n"
-                "NOSTR_ENABLE_WOL=1\n",
+                "AGENT_TIMEOUT_SECONDS=77\n",
                 encoding="utf-8",
             )
             env = {
@@ -79,8 +78,8 @@ class EarlyEnvironmentLoadingTests(unittest.TestCase):
                     "-c",
                     (
                         "import json, nostr_bot; "
-                        "print(json.dumps([nostr_bot.NIP17_ONLY, nostr_bot.DEFAULT_MAC, "
-                        "nostr_bot.ENABLE_WOL]))"
+                        "print(json.dumps([nostr_bot.NIP17_ONLY, "
+                        "nostr_bot.AGENT_TIMEOUT_SECONDS]))"
                     ),
                 ],
                 env=env,
@@ -88,7 +87,7 @@ class EarlyEnvironmentLoadingTests(unittest.TestCase):
                 capture_output=True,
                 check=True,
             )
-        self.assertEqual(json.loads(proc.stdout), [False, "02:00:00:00:00:01", True])
+        self.assertEqual(json.loads(proc.stdout), [False, 77])
 
 
 if __name__ == "__main__":

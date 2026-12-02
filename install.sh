@@ -33,15 +33,11 @@ config_dir="$config_home/nostr-agent-bridge"
 state_dir="$state_home/nostr-agent-bridge"
 unit_dir="$config_home/systemd/user"
 
-install -d -m 0755 "$install_dir" "$install_dir/libexec" "$unit_dir"
+install -d -m 0755 "$install_dir" "$unit_dir"
 install -d -m 0700 "$config_dir" "$state_dir"
 
-for file in nostr_bot.py totp_util.py wake_schedule.py wake_desktop.py wol_core.py \
-            model_routing.json requirements.txt LICENSE; do
+for file in nostr_bot.py totp_util.py model_routing.json requirements.txt LICENSE; do
   install -m 0644 "$src/$file" "$install_dir/$file"
-done
-for file in "$src"/libexec/*.py; do
-  install -m 0755 "$file" "$install_dir/libexec/$(basename -- "$file")"
 done
 
 if [[ "${NAB_SKIP_VENV:-0}" != 1 ]]; then

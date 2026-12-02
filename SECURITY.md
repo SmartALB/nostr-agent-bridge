@@ -2,9 +2,10 @@
 
 ## Reporting
 
-Do not open a public issue containing keys, direct messages, relay logs, device
-identifiers, IP addresses, or database contents. Until a private reporting
-address is published, open a minimal issue asking for a private contact channel.
+Do not open a public issue containing keys, direct messages, relay logs,
+deployment identifiers, IP addresses, or database contents. Until a private
+reporting address is published, open a minimal issue asking for a private
+contact channel.
 
 ## Deployment assumptions
 
@@ -28,12 +29,12 @@ does not hide all network metadata. Relays and network observers can still
 learn timing, traffic patterns, relay usage, and connection addresses.
 
 Pending admin tasks and backend conversation IDs are stored locally in the
-private state directory. Media actions retain destination IDs, search terms,
-and results in their SQLite ledger. Operators must apply an appropriate backup
-and retention policy to that directory.
+private state directory. Operators must apply an appropriate backup and
+retention policy to that directory.
 
 ## Out of scope
 
 The bridge cannot protect a host that is already compromised, a leaked Nostr
 secret key, a compromised owner device, or a maliciously configured agent
-backend. Optional helper programs add their own trust and network boundaries.
+backend. Code under `ideas/` is non-core reference material with its own trust
+and network boundaries.

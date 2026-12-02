@@ -1,19 +1,14 @@
 # Architecture and compatibility baseline
 
-## Preservation rule
+## Core scope
 
-The running Raspberry Pi installation is the reference implementation. Work in
-this repository must not require an in-place migration of that installation.
-Generalization happens in a separate repository and is accepted only when the
-existing behavior is covered by tests or an explicit compatibility note.
-
-The initial public shape intentionally preserves the process boundaries:
+The public project is a generic bridge, not a packaged home-automation setup.
+Its process boundaries are:
 
 1. one long-running Nostr listener/orchestrator;
 2. one local CLI-agent subprocess per request;
 3. local JSON state and SQLite idempotency;
-4. fixed-command helper executables for optional side effects;
-5. systemd supervision.
+4. systemd supervision.
 
 ## Message flow
 
@@ -22,8 +17,8 @@ The initial public shape intentionally preserves the process boundaries:
 3. It rejects senders outside the allowlist and restricts command execution to
    the configured owner key.
 4. It derives a stable request identifier and reserves the event in SQLite.
-5. Built-in fixed commands are handled directly; other prompts are sent to the
-   configured agent backend in safe mode.
+5. Bridge-management commands are handled directly; other prompts are sent to
+   the configured agent backend in safe mode.
 6. If owner safe mode returns a `NEED_ADMIN` marker and admin mode is enabled,
    the exact task is stored as a short-lived pending action.
 7. A valid, non-replayed TOTP response authorizes that pending task once.
@@ -36,12 +31,10 @@ The initial public shape intentionally preserves the process boundaries:
   are expected.
 - **Message senders are untrusted.** The allowlist is a transport filter;
   command execution and approvals are currently owner-only.
-- **Agent output is untrusted control data.** Only narrowly parsed markers may
-  reach fixed-command helpers.
+- **Agent output is untrusted.** The bridge returns it as text and recognizes
+  only its own narrowly scoped admin marker.
 - **External content is untrusted.** Email, web, media, and document content
   must not authorize admin mode.
-- **Optional helpers are separate executables.** They accept constrained
-  arguments instead of arbitrary shell strings.
 
 ## Backends
 
@@ -70,15 +63,12 @@ $XDG_STATE_HOME/nostr-agent-bridge/idempotency.sqlite3
 Runtime files are deliberately excluded from Git:
 
 - environment/secret files
-- bridge and WOL state
-- idempotency and media databases
-- `schedules.json`
+- bridge state and idempotency databases
 - agent permission/settings files
-- LocalSend device registry
 
 ## Compatibility strategy
 
-The listener remains monolithic for the alpha release so the tested control flow
-is retained. Backends and side-effect helpers have narrow subprocess boundaries.
-Future extraction keeps the current call path available until compatibility
-tests pass.
+The listener remains monolithic for the alpha release so the tested transport,
+authorization, admin, and idempotency control flow stays easy to audit. Device
+automation is deliberately outside the core. The `ideas/` directory contains
+non-installed historical references, not a stable extension interface.

@@ -3,9 +3,8 @@
 Self-hosted bridge between Nostr direct messages and a local CLI AI agent.
 No inbound HTTP port, public web UI, Telegram bot, or Discord bot is required.
 
-> **Alpha:** the core is tested and installable, but optional integrations are
-> Linux-specific and the Nostr transport has not yet been tested in CI against
-> live relays.
+> **Alpha:** the core is tested and installable, but the Nostr transport has not
+> yet been tested in CI against live relays.
 
 ## Features
 
@@ -16,12 +15,7 @@ No inbound HTTP port, public web UI, Telegram bot, or Discord bot is required.
 - configurable model presets, routing, cooldowns, and fallbacks
 - generic JSON-over-stdin command backend
 - compatibility backend for `agy`
-- optional, disabled-by-default integrations:
-  - one-task TOTP admin approval
-  - Wake-on-LAN and schedules
-  - fingerprint-pinned LocalSend
-  - sanitized Wikimedia image/PDF retrieval
-  - Bluetooth/PipeWire radio control
+- optional one-task TOTP admin approval
 
 All commands are currently owner-only. Extra allowlist keys are accepted at the
 transport boundary but cannot execute bridge commands.
@@ -35,8 +29,7 @@ Nostr client → relays → bridge
                          ├── SQLite idempotency
                          ├── model routing
                          ├── command or agy backend
-                         ├── optional one-task admin approval
-                         └── optional fixed-command helpers
+                         └── optional one-task admin approval
 ```
 
 See [docs/architecture.md](docs/architecture.md) and
@@ -61,8 +54,7 @@ systemctl --user enable --now nostr-agent-bridge.service
 journalctl --user -u nostr-agent-bridge.service -f
 ```
 
-The installer does not overwrite an existing environment file and does not
-enable optional integrations. It installs:
+The installer does not overwrite an existing environment file. It installs:
 
 ```text
 ~/.local/share/nostr-agent-bridge/       code and virtual environment
@@ -129,23 +121,17 @@ settings profile instead. Startup fails if admin mode is enabled without its
 dedicated security profile. Approval applies to one stored task and is
 restricted to `NOSTR_OWNER_PUBKEY`.
 
-## Optional integrations
+## Ideas, not core features
 
-Each integration has an explicit `NOSTR_ENABLE_*` switch and remains inactive
-otherwise. They have additional platform dependencies:
+The root project intentionally contains only the generic bridge. Historical
+experiments for Wake-on-LAN, radio, LocalSend, and media/PDF handling live under
+[`ideas/`](ideas/). They are not installed, imported, enabled, or supported by
+the bridge. Treat them as reference material for backend wrappers, not as a
+stable plugin API.
 
-- WOL: Linux `ip`, LAN access, configured `DESKTOP_MAC`
-- LocalSend: the fingerprint-pinned LocalSend CLI and a private device registry;
-  start from `examples/localsend-devices.json`
-- media/PDF: Bubblewrap, ffmpeg/ffprobe, Ghostscript, and `file`
-- radio: BlueZ, PipeWire/WirePlumber, mpv, an external user radio service, and
-  a station file based on `examples/radio-stations.json`. The repository ships
-  the controller, not the audio-streaming service.
-
-Examples are deliberately nonfunctional placeholders. Do not copy example
-fingerprints, IP addresses, stream URLs, or keys into production unchanged.
-Copy the relevant JSON example into `~/.config/nostr-agent-bridge/`, edit every
-placeholder, keep it mode `0600`, and only then enable the integration.
+Device actions belong behind an operator-controlled backend policy. If an idea
+performs side effects, propagate the bridge `request_id` and preserve
+at-most-once behavior.
 
 The bridge intentionally accepts only messages created while the current
 process is online (with a small clock-skew allowance). Relay history is fetched
@@ -159,8 +145,8 @@ python -m venv .venv
 .venv/bin/python -m unittest -v
 ```
 
-Never commit an `nsec`, TOTP secret, device registry, state file, database,
-agent credentials, or real device/network identifiers.
+Never commit an `nsec`, TOTP secret, state file, database, agent credentials,
+or deployment-specific identifiers.
 
 ## License
 

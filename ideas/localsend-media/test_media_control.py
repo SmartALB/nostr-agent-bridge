@@ -6,9 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-CONTROL_PATH = Path(__file__).with_name("libexec") / "media_control.py"
-if not CONTROL_PATH.exists():
-    CONTROL_PATH = Path("/usr/local/libexec/nostr-media-control")
+CONTROL_PATH = Path(__file__).with_name("media_control.py")
 LOADER = SourceFileLoader("media_control", str(CONTROL_PATH))
 SPEC = importlib.util.spec_from_loader("media_control", LOADER)
 assert SPEC and SPEC.loader

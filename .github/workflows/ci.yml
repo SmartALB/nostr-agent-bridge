@@ -20,7 +20,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - run: python -m pip install -r requirements.txt
-      - run: python -m py_compile *.py libexec/*.py
+      - run: python -m py_compile *.py examples/*.py
       - run: python -m unittest -v
       - name: Installer smoke test
         run: |
