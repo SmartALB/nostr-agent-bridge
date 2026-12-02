@@ -33,11 +33,15 @@ config_dir="$config_home/nostr-agent-bridge"
 state_dir="$state_home/nostr-agent-bridge"
 unit_dir="$config_home/systemd/user"
 
-install -d -m 0755 "$install_dir" "$install_dir/examples" "$install_dir/plugins" "$unit_dir"
+install -d -m 0755 "$install_dir" "$install_dir/examples" "$install_dir/i18n" "$install_dir/plugins" "$unit_dir"
 install -d -m 0700 "$config_dir" "$state_dir"
 
-for file in nostr_bot.py plugin_runner.py totp_util.py model_routing.json requirements.txt LICENSE; do
+for file in nostr_bot.py i18n_util.py plugin_runner.py totp_util.py model_routing.json requirements.txt LICENSE; do
   install -m 0644 "$src/$file" "$install_dir/$file"
+done
+for file in "$src"/i18n/*.json; do
+  [[ -f "$file" ]] || continue
+  install -m 0644 "$file" "$install_dir/i18n/$(basename -- "$file")"
 done
 install -m 0755 "$src/init_bridge.py" "$install_dir/init_bridge.py"
 for file in "$src"/examples/*.py; do

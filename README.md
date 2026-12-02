@@ -82,6 +82,7 @@ Most remote interfaces for local CLI AI agents force an awkward trade-off:
 - compatibility backend for `agy`
 - optional one-task TOTP admin approval
 - optional opt-in subprocess plugins (`plugins.json`, with optional TOTP gating)
+- lightweight JSON i18n (`i18n/en.json` default + `i18n/de.json`, configured via `NOSTR_LANGUAGE`)
 
 All commands are currently owner-only. Extra allowlist keys are accepted at the
 transport boundary but cannot execute bridge commands.

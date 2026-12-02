@@ -69,6 +69,7 @@ load_env_file(ENV_FILE)
 
 import nostr_sdk as ns
 
+from i18n_util import t
 from plugin_runner import (
     PluginSpec,
     build_installed_plugin_entry,
@@ -1464,9 +1465,7 @@ class NostrAgentBridge:
     async def send_hello_to_owner(self, message: str | None = None) -> bool:
         """Connect to relays, publish configured relay metadata, and send one NIP-17 hello DM."""
         owner = ns.PublicKey.parse(self.owner_pubkey)
-        text = (message or "").strip() or (
-            f"{self.bot_name} is online. Reply here to start a session."
-        )
+        text = (message or "").strip() or t("hello.default", bot_name=self.bot_name)
         for url in self.relays:
             await self.client.add_relay(ns.RelayUrl.parse(url))
         try:
@@ -1864,23 +1863,19 @@ class NostrAgentBridge:
                     )
                     await self.send_reply(
                         sender,
-                        (
-                            f"🔐 This action requires 2FA-protected admin access:\n“{prompt}”\n\n"
-                            "Now send only your 6-digit 2FA code "
-                            f"(valid for {ADMIN_PENDING_TTL_SECONDS}s, or send “cancel”)."
-                        ),
+                        t("admin.perm_2fa_prompt", task=prompt, ttl=ADMIN_PENDING_TTL_SECONDS),
                         protocol,
                     )
                 elif is_perm_denied and not admin_mode:
                     await self.send_reply(
                         sender,
-                        "🔒 This action requires privileges that are disabled in safe mode.",
+                        t("admin.safe_blocked"),
                         protocol,
                     )
                 elif is_perm_denied and admin_mode:
                     await self.send_reply(
                         sender,
-                        "🔒 This action is blocked by security policy even in admin mode.",
+                        t("admin.policy_blocked"),
                         protocol,
                     )
                 else:
@@ -1895,10 +1890,10 @@ class NostrAgentBridge:
                             request_id or "-",
                             log_content(admin_task),
                         )
-                        prompt_msg = (
-                            f"🔐 This step requires 2FA-protected admin access:\n“{admin_task}”\n\n"
-                            "Now send only your 6-digit 2FA code "
-                            f"(valid for {ADMIN_PENDING_TTL_SECONDS}s, or send “cancel”)."
+                        prompt_msg = t(
+                            "admin.need_2fa_prompt",
+                            task=admin_task,
+                            ttl=ADMIN_PENDING_TTL_SECONDS,
                         )
                         reply_text = f"{clean_response}\n\n{prompt_msg}" if clean_response else prompt_msg
                         reply_text += model_footer
@@ -1915,19 +1910,19 @@ class NostrAgentBridge:
     ) -> tuple[bool, int]:
         if not self._is_owner(sender):
             log.warning("Rejected 2FA attempt by a non-owner.")
-            await self.send_reply(sender, "🔒 Admin actions are restricted to the owner.", protocol)
+            await self.send_reply(sender, t("admin.owner_only"), protocol)
             return False, -1
         now = time.time()
         if now < self._admin_lockout_until:
             rem = int(self._admin_lockout_until - now) + 1
-            await self.send_reply(sender, f"🔒 Admin access is temporarily locked ({rem}s).", protocol)
+            await self.send_reply(sender, t("admin.locked", seconds=rem), protocol)
             return False, -1
 
         secret = os.environ.get("NOSTR_ADMIN_TOTP_SECRET", "").strip()
         if not secret:
             await self.send_reply(
                 sender,
-                "⚠️ 2FA is not configured (NOSTR_ADMIN_TOTP_SECRET is missing).",
+                t("admin.totp_missing"),
                 protocol,
             )
             return False, -1
@@ -1952,13 +1947,13 @@ class NostrAgentBridge:
                 )
                 await self.send_reply(
                     sender,
-                    "🔒 Too many incorrect 2FA codes — locked for 5 minutes.",
+                    t("admin.too_many_fails"),
                     protocol,
                 )
             else:
                 self._save_admin_lockout()
                 log.warning("Invalid or already used admin 2FA code.")
-                await self.send_reply(sender, "❌ Invalid or already used 2FA code.", protocol)
+                await self.send_reply(sender, t("admin.invalid_code"), protocol)
             return False, -1
 
         self._consume_totp_step(sender.to_hex(), matched_step)
@@ -1985,7 +1980,7 @@ class NostrAgentBridge:
         )
         if err:
             log.warning("Plugin '%s' failed (request=%s): %s", spec.name, request_id or "-", err)
-            await self.send_reply(sender, f"❌ Plugin ({spec.name}): {err}", protocol)
+            await self.send_reply(sender, t("plugins.run_failed", name=spec.name, error=err), protocol)
             return
         await self.send_reply(sender, response, protocol)
 
@@ -2159,7 +2154,7 @@ class NostrAgentBridge:
                 self._clear_pending_admin(sender_hex)
             elif same_origin and is_single_word and first in ("cancel", "abbruch", "stop"):
                 self._clear_pending_admin(sender_hex)
-                await self.send_reply(sender, "❎ Pending admin task cancelled.", protocol)
+                await self.send_reply(sender, t("admin.cancelled"), protocol)
                 return
             elif same_origin and re.fullmatch(r"\d{3}[ -]?\d{3}", cleaned):
                 log.info(
@@ -2189,7 +2184,7 @@ class NostrAgentBridge:
                 self._pending_plugin.pop(sender_hex, None)
             elif same_origin and is_single_word and first in ("cancel", "abbruch", "stop"):
                 self._pending_plugin.pop(sender_hex, None)
-                await self.send_reply(sender, f"❎ Pending plugin action ({spec.name}) cancelled.", protocol)
+                await self.send_reply(sender, t("plugins.run_cancelled", name=spec.name), protocol)
                 return
             elif same_origin and re.fullmatch(r"\d{3}[ -]?\d{3}", cleaned):
                 log.info(
@@ -2227,7 +2222,7 @@ class NostrAgentBridge:
                 pending_mgmts.pop(sender_hex, None)
                 await self.send_reply(
                     sender,
-                    f"❎ Pending plugin {m_action} ({m_name}) cancelled.",
+                    t("plugins.mgmt_cancelled", action=m_action, name=m_name),
                     protocol,
                 )
                 return
@@ -2259,7 +2254,7 @@ class NostrAgentBridge:
                             )
                             await self.send_reply(
                                 sender,
-                                f"✅ Plugin '{m_name}' enabled and loaded live.",
+                                t("plugins.enabled_live", name=m_name),
                                 protocol,
                             )
                         else:
@@ -2275,12 +2270,16 @@ class NostrAgentBridge:
                             )
                             await self.send_reply(
                                 sender,
-                                f"✅ Plugin '{m_name}' disabled and unloaded live.",
+                                t("plugins.disabled_live", name=m_name),
                                 protocol,
                             )
                     except Exception as exc:
                         log.warning("Plugin %s '%s' failed: %s", m_action, m_name, exc)
-                        await self.send_reply(sender, f"❌ Plugin {m_action} failed: {exc}", protocol)
+                        await self.send_reply(
+                            sender,
+                            t("plugins.mgmt_failed", action=m_action, error=exc),
+                            protocol,
+                        )
                 return
             elif same_origin:
                 pending_mgmts.pop(sender_hex, None)
@@ -2294,7 +2293,7 @@ class NostrAgentBridge:
             )
             await self.send_reply(
                 sender,
-                "❌ No matching pending 2FA admin task.",
+                t("admin.no_pending_code"),
                 protocol,
             )
             return
@@ -2348,29 +2347,14 @@ class NostrAgentBridge:
             active_names = {spec.name for spec in active_plugins}
 
             if sub_cmd in ("help", "hilfe", "?"):
-                await self.send_reply(
-                    sender,
-                    (
-                        "🔌 Plugin commands:\n"
-                        "• plugins — list enabled plugins and triggers\n"
-                        "• plugins available — list pre-installed plugins\n"
-                        "• plugins enable <name> [arg] — enable a plugin live (requires 2FA)\n"
-                        "• plugins disable <name> — disable a plugin live (requires 2FA)\n"
-                        "• plugins help — show this help"
-                    ),
-                    protocol,
-                )
+                await self.send_reply(sender, t("plugins.help"), protocol)
                 return
 
             if not sub_cmd:
                 if not active_plugins:
-                    await self.send_reply(
-                        sender,
-                        "🔌 No plugins are enabled.\nUse `plugins available` to see installed plugins.",
-                        protocol,
-                    )
+                    await self.send_reply(sender, t("plugins.none_enabled"), protocol)
                     return
-                lines = ["🔌 Enabled plugins:"]
+                lines = [t("plugins.enabled_header")]
                 for spec in active_plugins:
                     if spec.requires_totp:
                         lock = " (2FA)"
@@ -2379,22 +2363,28 @@ class NostrAgentBridge:
                     else:
                         lock = ""
                     lines.append(f"• {spec.name}{lock}: {', '.join(spec.triggers)}")
-                lines.append("\nManage: `plugins available`, `plugins enable <name>`, `plugins disable <name>`")
+                lines.append(t("plugins.manage_footer"))
                 await self.send_reply(sender, "\n".join(lines), protocol)
                 return
 
             if sub_cmd in ("available", "catalog", "list", "liste"):
                 catalog = discover_installed_plugins(PLUGINS_INSTALL_DIR)
                 if not catalog:
-                    await self.send_reply(sender, "🔌 No installed plugins found.", protocol)
+                    await self.send_reply(sender, t("plugins.none_installed"), protocol)
                     return
-                lines = ["🔌 Installed plugins:"]
+                lines = [t("plugins.installed_header")]
                 for name, manifest in catalog.items():
-                    state_tag = "enabled" if name in active_names else "available"
+                    state_tag = (
+                        t("plugins.state_enabled")
+                        if name in active_names
+                        else t("plugins.state_available")
+                    )
                     desc = str(manifest.get("description") or "").strip()
                     hint = str(manifest.get("required_arg_hint") or "").strip()
                     usage = f"plugins enable {name}" + (f" {hint}" if hint else "")
-                    lines.append(f"• {name} [{state_tag}] — {desc}\n  Enable: `{usage}`")
+                    lines.append(
+                        f"• {name} [{state_tag}] — {desc}\n  {t('plugins.enable_hint')}: `{usage}`"
+                    )
                 await self.send_reply(sender, "\n".join(lines), protocol)
                 return
 
@@ -2402,7 +2392,7 @@ class NostrAgentBridge:
                 if len(sub_parts) < 2:
                     await self.send_reply(
                         sender,
-                        f"Usage: plugins {sub_cmd} <plugin-name>",
+                        t("plugins.usage_sub", action=sub_cmd),
                         protocol,
                     )
                     return
@@ -2411,7 +2401,7 @@ class NostrAgentBridge:
                 if not os.environ.get("NOSTR_ADMIN_TOTP_SECRET", "").strip():
                     await self.send_reply(
                         sender,
-                        f"🔒 `plugins {sub_cmd}` requires 2FA, but NOSTR_ADMIN_TOTP_SECRET is not configured.",
+                        t("plugins.totp_missing_mgmt", action=sub_cmd),
                         protocol,
                     )
                     return
@@ -2441,20 +2431,12 @@ class NostrAgentBridge:
                 summary = f"plugins {sub_cmd} {target_name}" + (f" {extra_arg}" if extra_arg else "")
                 await self.send_reply(
                     sender,
-                    (
-                        f"🔐 Confirm plugin change with 2FA:\n“{summary}”\n\n"
-                        "Now send only your 6-digit 2FA code "
-                        f"(valid for {ADMIN_PENDING_TTL_SECONDS}s, or send “cancel”)."
-                    ),
+                    t("plugins.confirm_change", summary=summary, ttl=ADMIN_PENDING_TTL_SECONDS),
                     protocol,
                 )
                 return
 
-            await self.send_reply(
-                sender,
-                "Usage: `plugins`, `plugins available`, `plugins enable <name> [arg]`, `plugins disable <name>`",
-                protocol,
-            )
+            await self.send_reply(sender, t("plugins.usage"), protocol)
             return
 
         plugin_spec = getattr(self, "plugin_triggers", {}).get(first)
@@ -2464,7 +2446,7 @@ class NostrAgentBridge:
                 if not os.environ.get("NOSTR_ADMIN_TOTP_SECRET", "").strip():
                     await self.send_reply(
                         sender,
-                        f"🔒 Plugin '{plugin_spec.name}' requires 2FA, but NOSTR_ADMIN_TOTP_SECRET is not configured.",
+                        t("plugins.totp_missing_run", name=plugin_spec.name),
                         protocol,
                     )
                     return
@@ -2480,10 +2462,11 @@ class NostrAgentBridge:
                 summary = f"{first} {plugin_args}".strip()
                 await self.send_reply(
                     sender,
-                    (
-                        f"🔐 Plugin '{plugin_spec.name}' requires 2FA approval:\n“{summary}”\n\n"
-                        "Now send only your 6-digit 2FA code "
-                        f"(valid for {ADMIN_PENDING_TTL_SECONDS}s, or send “cancel”)."
+                    t(
+                        "plugins.confirm_run",
+                        name=plugin_spec.name,
+                        summary=summary,
+                        ttl=ADMIN_PENDING_TTL_SECONDS,
                     ),
                     protocol,
                 )

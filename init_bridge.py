@@ -178,6 +178,7 @@ def build_env_text(
     admin_command: str = "",
     totp_secret: str = "",
     totp_period: int = 30,
+    language: str = "en",
 ) -> str:
     safe_name = " ".join(bot_name.splitlines()).strip() or DEFAULT_BOT_NAME
     admin_lines = (
@@ -195,6 +196,7 @@ def build_env_text(
         f"NOSTR_RELAYS={','.join(relays)}\n"
         "NOSTR_NIP17_ONLY=1\n"
         f"NOSTR_BOT_NAME={safe_name}\n"
+        f"NOSTR_LANGUAGE={language}\n"
         "NOSTR_PUBLISH_DM_RELAYS=1\n"
         "NOSTR_PUBLISH_PROFILE=0\n"
         "NOSTR_LOG_MESSAGE_CONTENT=0\n"
@@ -243,6 +245,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--relays", help=f"Comma-separated wss:// relays (default: {DEFAULT_RELAYS}).")
     parser.add_argument("--bot-name", help=f"Display name for logs/hello DM (default: {DEFAULT_BOT_NAME}).")
+    parser.add_argument("--language", default="en", help="Chat reply language code (e.g. en, de; default: en).")
     parser.add_argument("--claude-bin", help="Absolute path to the claude binary (used with --preset claude).")
     parser.add_argument("--install-dir", type=Path, default=default_install)
     parser.add_argument("--config-dir", type=Path, default=default_config)
@@ -395,6 +398,7 @@ def main(argv: list[str] | None = None) -> int:
         admin_command=admin_command,
         totp_secret=totp_secret,
         totp_period=totp_period,
+        language=args.language.strip().casefold() or "en",
     )
     routing_text = json.dumps(build_routing_config(preset), indent=2) + "\n"
 

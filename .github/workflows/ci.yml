@@ -33,6 +33,9 @@ jobs:
           NAB_SKIP_VENV=1 \
           ./install.sh
           test -f "$root/data/nostr-agent-bridge/nostr_bot.py"
+          test -f "$root/data/nostr-agent-bridge/i18n_util.py"
+          test -f "$root/data/nostr-agent-bridge/i18n/en.json"
+          test -f "$root/data/nostr-agent-bridge/i18n/de.json"
           test -f "$root/data/nostr-agent-bridge/plugin_runner.py"
           test -x "$root/data/nostr-agent-bridge/init_bridge.py"
           test -x "$root/data/nostr-agent-bridge/examples/echo_backend.py"
