@@ -318,7 +318,10 @@ Bundled reference plugins live under [`plugins/`](plugins/):
   allowlisted `systemctl --user` service controller.
 
 See [`plugins/README.md`](plugins/README.md) for the protocol, security model,
-and example `plugins.json`.
+and example `plugins.json`, and
+[`docs/compatibility.md`](docs/compatibility.md) for the upgrade contract
+(user-owned plugins in `~/.config/nostr-agent-bridge/plugins/` override bundled
+plugins and survive every core update).
 
 ## Ideas, not core features
 

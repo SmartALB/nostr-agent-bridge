@@ -77,6 +77,7 @@ from plugin_runner import (
     discover_installed_plugins,
     enable_installed_plugin,
     load_plugins_config,
+    load_plugins_config_resilient,
     plugin_requires_totp,
     run_plugin_sync,
 )
@@ -104,9 +105,13 @@ IDEMPOTENCY_DB_FILE = Path(
 PLUGINS_CONFIG_FILE = Path(
     os.environ.get("NOSTR_PLUGINS_FILE", str(CONFIG_DIR / "plugins.json"))
 )
+USER_PLUGINS_DIR = Path(
+    os.environ.get("NOSTR_USER_PLUGINS_DIR", str(CONFIG_DIR / "plugins"))
+)
 PLUGINS_INSTALL_DIR = Path(
     os.environ.get("NOSTR_PLUGINS_DIR", str(BASE_DIR / "plugins"))
 )
+BACKEND_PROTOCOL_VERSION = 1
 AGY_SAFE_SETTINGS = Path(
     os.environ.get("AGY_SAFE_SETTINGS", str(CONFIG_DIR / "agy-safe.json"))
 )
@@ -1050,6 +1055,7 @@ def run_command_backend_sync(
     except (OSError, ValueError) as exc:
         return "", conversation_id, f"Agent policy could not be loaded: {exc}"
     envelope = {
+        "protocol_version": BACKEND_PROTOCOL_VERSION,
         "prompt": framed_prompt,
         "conversation_id": conversation_id,
         "admin_mode": admin_mode,
@@ -1273,7 +1279,11 @@ class NostrAgentBridge:
         self._pending_admin: dict[str, tuple[str, float, str | None, str]] = {}
         self._pending_plugin: dict[str, tuple[PluginSpec, str, str, float, str | None, str]] = {}
         self._pending_plugin_mgmt: dict[str, tuple[str, str, str, float, str | None, str]] = {}
-        self.plugins, self.plugin_triggers = load_plugins_config(PLUGINS_CONFIG_FILE)
+        self.plugins, self.plugin_triggers, self.plugin_load_warnings = load_plugins_config_resilient(
+            PLUGINS_CONFIG_FILE
+        )
+        for warning_msg in self.plugin_load_warnings:
+            log.warning("Skipped invalid plugin entry on startup: %s", warning_msg)
         self._stop_event = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
         self._unauthorized_log_times: dict[str, float] = {}
@@ -2242,7 +2252,7 @@ class NostrAgentBridge:
                             self.plugins, self.plugin_triggers = enable_installed_plugin(
                                 m_name,
                                 m_arg,
-                                plugins_dir=PLUGINS_INSTALL_DIR,
+                                plugins_dir=[USER_PLUGINS_DIR, PLUGINS_INSTALL_DIR],
                                 config_path=PLUGINS_CONFIG_FILE,
                                 state_dir=STATE_DIR,
                             )
@@ -2368,7 +2378,7 @@ class NostrAgentBridge:
                 return
 
             if sub_cmd in ("available", "catalog", "list", "liste"):
-                catalog = discover_installed_plugins(PLUGINS_INSTALL_DIR)
+                catalog = discover_installed_plugins([USER_PLUGINS_DIR, PLUGINS_INSTALL_DIR])
                 if not catalog:
                     await self.send_reply(sender, t("plugins.none_installed"), protocol)
                     return
@@ -2379,11 +2389,12 @@ class NostrAgentBridge:
                         if name in active_names
                         else t("plugins.state_available")
                     )
+                    source_tag = ", custom" if manifest.get("_source") == "custom" else ""
                     desc = str(manifest.get("description") or "").strip()
                     hint = str(manifest.get("required_arg_hint") or "").strip()
                     usage = f"plugins enable {name}" + (f" {hint}" if hint else "")
                     lines.append(
-                        f"• {name} [{state_tag}] — {desc}\n  {t('plugins.enable_hint')}: `{usage}`"
+                        f"• {name} [{state_tag}{source_tag}] — {desc}\n  {t('plugins.enable_hint')}: `{usage}`"
                     )
                 await self.send_reply(sender, "\n".join(lines), protocol)
                 return
@@ -2410,7 +2421,7 @@ class NostrAgentBridge:
                         build_installed_plugin_entry(
                             target_name,
                             extra_arg,
-                            plugins_dir=PLUGINS_INSTALL_DIR,
+                            plugins_dir=[USER_PLUGINS_DIR, PLUGINS_INSTALL_DIR],
                             state_dir=STATE_DIR,
                         )
                     else:

@@ -48,7 +48,24 @@ jobs:
           test -x "$root/data/nostr-agent-bridge/plugins/service-toggle/service_toggle.py"
           test -f "$root/data/nostr-agent-bridge/plugins/service-toggle/plugin.json"
           test -f "$root/config/nostr-agent-bridge/env"
+          test -d "$root/config/nostr-agent-bridge/plugins"
           test "$(stat -c %a "$root/config/nostr-agent-bridge/env")" = 600
+          # Simulate a core upgrade and verify user customizings survive untouched.
+          mkdir -p "$root/config/nostr-agent-bridge/plugins/my-wol"
+          printf '#!/bin/sh\necho ok\n' > "$root/config/nostr-agent-bridge/plugins/my-wol/run.sh"
+          chmod +x "$root/config/nostr-agent-bridge/plugins/my-wol/run.sh"
+          printf '{"schema_version":1,"plugins":[]}\n' > "$root/config/nostr-agent-bridge/plugins.json"
+          printf 'CUSTOM_MARKER=keep-me\n' >> "$root/config/nostr-agent-bridge/env"
+          HOME="$root/home" \
+          XDG_DATA_HOME="$root/data" \
+          XDG_CONFIG_HOME="$root/config" \
+          XDG_STATE_HOME="$root/state" \
+          NAB_SKIP_SYSTEMD=1 \
+          NAB_SKIP_VENV=1 \
+          ./install.sh
+          grep -Fq 'CUSTOM_MARKER=keep-me' "$root/config/nostr-agent-bridge/env"
+          test -x "$root/config/nostr-agent-bridge/plugins/my-wol/run.sh"
+          test -f "$root/config/nostr-agent-bridge/plugins.json"
           unit="$root/config/systemd/user/nostr-agent-bridge.service"
           grep -Fq "$root/data/nostr-agent-bridge/.venv/bin/python" "$unit"
           grep -Fq "$root/config/nostr-agent-bridge/env" "$unit"

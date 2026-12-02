@@ -9,11 +9,13 @@ import os
 import re
 import signal
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 
+PLUGIN_PROTOCOL_VERSION = 1
 PLUGIN_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 TRIGGER_RE = re.compile(r"^[!/]?[a-z0-9][a-z0-9_-]{0,31}$")
 RESERVED_TRIGGERS = frozenset(
@@ -73,6 +75,130 @@ def plugin_requires_totp(spec: PluginSpec, plugin_args: str) -> bool:
     return first_sub in spec.totp_subcommands
 
 
+def _parse_single_plugin(
+    entry: Any,
+    idx: int,
+    *,
+    seen_names: set[str],
+    trigger_map: dict[str, PluginSpec],
+) -> PluginSpec | None:
+    if not isinstance(entry, dict):
+        raise ValueError(f"plugins[{idx}] must be a JSON object.")
+    if entry.get("enabled", True) is False:
+        return None
+
+    name = entry.get("name")
+    if not isinstance(name, str) or PLUGIN_NAME_RE.fullmatch(name) is None:
+        raise ValueError(f"plugins[{idx}].name is invalid: {name!r}")
+    if name in seen_names:
+        raise ValueError(f"Duplicate plugin name: {name}")
+
+    raw_triggers = entry.get("triggers")
+    if not isinstance(raw_triggers, list) or not raw_triggers:
+        raise ValueError(f"Plugin '{name}' must define a non-empty triggers list.")
+    triggers: list[str] = []
+    for raw_trig in raw_triggers:
+        if not isinstance(raw_trig, str):
+            raise ValueError(f"Plugin '{name}' has a non-string trigger.")
+        trig = raw_trig.strip().lower()
+        if TRIGGER_RE.fullmatch(trig) is None:
+            raise ValueError(f"Plugin '{name}' has an invalid trigger: {raw_trig!r}")
+        if trig in RESERVED_TRIGGERS:
+            raise ValueError(f"Plugin '{name}' cannot use reserved trigger: {trig!r}")
+        if trig in trigger_map or trig in triggers:
+            raise ValueError(f"Duplicate trigger across plugins: {trig!r}")
+        triggers.append(trig)
+
+    raw_cmd = entry.get("command")
+    if (
+        not isinstance(raw_cmd, list)
+        or not raw_cmd
+        or not all(isinstance(part, str) and part for part in raw_cmd)
+    ):
+        raise ValueError(f"Plugin '{name}' command must be a non-empty list of strings.")
+    exe = raw_cmd[0]
+    if not os.path.isabs(exe) or not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        raise ValueError(
+            f"Plugin '{name}' executable must be an absolute executable path: {exe}"
+        )
+
+    requires_totp = entry.get("requires_totp", False)
+    if not isinstance(requires_totp, bool):
+        raise ValueError(f"Plugin '{name}' requires_totp must be a boolean.")
+
+    raw_totp_subs = entry.get("totp_subcommands", [])
+    if not isinstance(raw_totp_subs, list) or not all(
+        isinstance(item, str) and item.strip() and " " not in item.strip()
+        for item in raw_totp_subs
+    ):
+        raise ValueError(
+            f"Plugin '{name}' totp_subcommands must be a list of single-word strings."
+        )
+    totp_subcommands = tuple(dict.fromkeys(item.strip().casefold() for item in raw_totp_subs))
+
+    timeout = entry.get("timeout_seconds", 15)
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or not (1 <= timeout <= 120):
+        raise ValueError(f"Plugin '{name}' timeout_seconds must be an integer between 1 and 120.")
+
+    workdir = entry.get("workdir")
+    if workdir is not None:
+        if not isinstance(workdir, str) or not os.path.isabs(workdir) or not os.path.isdir(workdir):
+            raise ValueError(f"Plugin '{name}' workdir must be an existing absolute directory.")
+
+    return PluginSpec(
+        name=name,
+        triggers=tuple(triggers),
+        command=tuple(raw_cmd),
+        requires_totp=requires_totp,
+        totp_subcommands=totp_subcommands,
+        timeout_seconds=timeout,
+        workdir=workdir,
+    )
+
+
+def load_plugins_config_resilient(
+    path: Path,
+) -> tuple[list[PluginSpec], dict[str, PluginSpec], list[str]]:
+    """Load plugins.json without crashing the core if individual plugin entries are invalid."""
+    if not path.exists():
+        return [], {}, []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [], {}, [f"Could not read plugins config {path}: {exc}"]
+
+    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
+        return [], {}, ["plugins.json must be a JSON object with schema_version=1."]
+    entries = raw.get("plugins")
+    if not isinstance(entries, list):
+        return [], {}, ["plugins.json 'plugins' must be a list."]
+
+    specs: list[PluginSpec] = []
+    trigger_map: dict[str, PluginSpec] = {}
+    seen_names: set[str] = set()
+    warnings: list[str] = []
+
+    for idx, entry in enumerate(entries):
+        try:
+            spec = _parse_single_plugin(
+                entry,
+                idx,
+                seen_names=seen_names,
+                trigger_map=trigger_map,
+            )
+        except ValueError as exc:
+            warnings.append(str(exc))
+            continue
+        if spec is None:
+            continue
+        seen_names.add(spec.name)
+        specs.append(spec)
+        for trig in spec.triggers:
+            trigger_map[trig] = spec
+
+    return specs, trigger_map, warnings
+
+
 def load_plugins_config(path: Path) -> tuple[list[PluginSpec], dict[str, PluginSpec]]:
     """Load and strictly validate optional plugins.json. Missing file -> no plugins."""
     if not path.exists():
@@ -93,81 +219,17 @@ def load_plugins_config(path: Path) -> tuple[list[PluginSpec], dict[str, PluginS
     seen_names: set[str] = set()
 
     for idx, entry in enumerate(entries):
-        if not isinstance(entry, dict):
-            raise ValueError(f"plugins[{idx}] must be a JSON object.")
-        if entry.get("enabled", True) is False:
-            continue
-
-        name = entry.get("name")
-        if not isinstance(name, str) or PLUGIN_NAME_RE.fullmatch(name) is None:
-            raise ValueError(f"plugins[{idx}].name is invalid: {name!r}")
-        if name in seen_names:
-            raise ValueError(f"Duplicate plugin name: {name}")
-        seen_names.add(name)
-
-        raw_triggers = entry.get("triggers")
-        if not isinstance(raw_triggers, list) or not raw_triggers:
-            raise ValueError(f"Plugin '{name}' must define a non-empty triggers list.")
-        triggers: list[str] = []
-        for raw_trig in raw_triggers:
-            if not isinstance(raw_trig, str):
-                raise ValueError(f"Plugin '{name}' has a non-string trigger.")
-            trig = raw_trig.strip().lower()
-            if TRIGGER_RE.fullmatch(trig) is None:
-                raise ValueError(f"Plugin '{name}' has an invalid trigger: {raw_trig!r}")
-            if trig in RESERVED_TRIGGERS:
-                raise ValueError(f"Plugin '{name}' cannot use reserved trigger: {trig!r}")
-            if trig in trigger_map or trig in triggers:
-                raise ValueError(f"Duplicate trigger across plugins: {trig!r}")
-            triggers.append(trig)
-
-        raw_cmd = entry.get("command")
-        if (
-            not isinstance(raw_cmd, list)
-            or not raw_cmd
-            or not all(isinstance(part, str) and part for part in raw_cmd)
-        ):
-            raise ValueError(f"Plugin '{name}' command must be a non-empty list of strings.")
-        exe = raw_cmd[0]
-        if not os.path.isabs(exe) or not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
-            raise ValueError(
-                f"Plugin '{name}' executable must be an absolute executable path: {exe}"
-            )
-
-        requires_totp = entry.get("requires_totp", False)
-        if not isinstance(requires_totp, bool):
-            raise ValueError(f"Plugin '{name}' requires_totp must be a boolean.")
-
-        raw_totp_subs = entry.get("totp_subcommands", [])
-        if not isinstance(raw_totp_subs, list) or not all(
-            isinstance(item, str) and item.strip() and " " not in item.strip()
-            for item in raw_totp_subs
-        ):
-            raise ValueError(
-                f"Plugin '{name}' totp_subcommands must be a list of single-word strings."
-            )
-        totp_subcommands = tuple(dict.fromkeys(item.strip().casefold() for item in raw_totp_subs))
-
-        timeout = entry.get("timeout_seconds", 15)
-        if not isinstance(timeout, int) or isinstance(timeout, bool) or not (1 <= timeout <= 120):
-            raise ValueError(f"Plugin '{name}' timeout_seconds must be an integer between 1 and 120.")
-
-        workdir = entry.get("workdir")
-        if workdir is not None:
-            if not isinstance(workdir, str) or not os.path.isabs(workdir) or not os.path.isdir(workdir):
-                raise ValueError(f"Plugin '{name}' workdir must be an existing absolute directory.")
-
-        spec = PluginSpec(
-            name=name,
-            triggers=tuple(triggers),
-            command=tuple(raw_cmd),
-            requires_totp=requires_totp,
-            totp_subcommands=totp_subcommands,
-            timeout_seconds=timeout,
-            workdir=workdir,
+        spec = _parse_single_plugin(
+            entry,
+            idx,
+            seen_names=seen_names,
+            trigger_map=trigger_map,
         )
+        if spec is None:
+            continue
+        seen_names.add(spec.name)
         specs.append(spec)
-        for trig in triggers:
+        for trig in spec.triggers:
             trigger_map[trig] = spec
 
     return specs, trigger_map
@@ -198,6 +260,7 @@ def run_plugin_sync(
     """Execute one plugin subprocess with JSON-over-stdin and strict process-group timeout."""
     envelope = json.dumps(
         {
+            "protocol_version": PLUGIN_PROTOCOL_VERSION,
             "plugin": spec.name,
             "trigger": trigger,
             "args": args,
@@ -248,40 +311,44 @@ def run_plugin_sync(
     return raw_out, None
 
 
-def discover_installed_plugins(plugins_dir: Path) -> dict[str, dict[str, Any]]:
-    """Discover pre-installed, manifest-backed plugins under plugins_dir."""
+def discover_installed_plugins(plugins_dirs: Path | Sequence[Path]) -> dict[str, dict[str, Any]]:
+    """Discover manifest-backed plugins across one or more directories (earlier dirs win)."""
+    dirs = [plugins_dirs] if isinstance(plugins_dirs, Path) else list(plugins_dirs)
     catalog: dict[str, dict[str, Any]] = {}
-    if not plugins_dir.is_dir():
-        return catalog
-    for manifest_path in sorted(plugins_dir.glob("*/plugin.json")):
-        try:
-            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+    for dir_index, plugins_dir in enumerate(dirs):
+        if not plugins_dir.is_dir():
             continue
-        if not isinstance(raw, dict) or raw.get("schema_version") != 1:
-            continue
-        name = raw.get("name")
-        executable = raw.get("executable")
-        triggers = raw.get("triggers")
-        if (
-            not isinstance(name, str)
-            or PLUGIN_NAME_RE.fullmatch(name) is None
-            or not isinstance(executable, str)
-            or "/" in executable
-            or "\\" in executable
-            or ".." in executable
-            or not isinstance(triggers, list)
-            or not triggers
-        ):
-            continue
-        exe_path = (manifest_path.parent / executable).resolve()
-        if exe_path.parent != manifest_path.parent.resolve():
-            continue
-        if not (exe_path.is_file() and os.access(exe_path, os.X_OK)):
-            continue
-        entry = dict(raw)
-        entry["_exe_path"] = str(exe_path)
-        catalog[name] = entry
+        for manifest_path in sorted(plugins_dir.glob("*/plugin.json")):
+            try:
+                raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(raw, dict) or raw.get("schema_version") != 1:
+                continue
+            name = raw.get("name")
+            executable = raw.get("executable")
+            triggers = raw.get("triggers")
+            if (
+                not isinstance(name, str)
+                or PLUGIN_NAME_RE.fullmatch(name) is None
+                or name in catalog
+                or not isinstance(executable, str)
+                or "/" in executable
+                or "\\" in executable
+                or ".." in executable
+                or not isinstance(triggers, list)
+                or not triggers
+            ):
+                continue
+            exe_path = (manifest_path.parent / executable).resolve()
+            if exe_path.parent != manifest_path.parent.resolve():
+                continue
+            if not (exe_path.is_file() and os.access(exe_path, os.X_OK)):
+                continue
+            entry = dict(raw)
+            entry["_exe_path"] = str(exe_path)
+            entry["_source"] = "custom" if (len(dirs) > 1 and dir_index == 0) else "bundled"
+            catalog[name] = entry
     return catalog
 
 
@@ -316,7 +383,7 @@ def build_installed_plugin_entry(
     name: str,
     extra_arg: str,
     *,
-    plugins_dir: Path,
+    plugins_dir: Path | Sequence[Path],
     state_dir: Path,
 ) -> dict[str, Any]:
     catalog = discover_installed_plugins(plugins_dir)
@@ -359,7 +426,7 @@ def enable_installed_plugin(
     name: str,
     extra_arg: str,
     *,
-    plugins_dir: Path,
+    plugins_dir: Path | Sequence[Path],
     config_path: Path,
     state_dir: Path,
 ) -> tuple[list[PluginSpec], dict[str, PluginSpec]]:

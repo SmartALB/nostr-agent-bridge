@@ -356,5 +356,83 @@ class BitaxePluginTests(unittest.TestCase):
         self.assertTrue(plugin_runner.plugin_requires_totp(spec, "RESTART snowflake-proxy.service"))
 
 
+class CompatibilityContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.root = Path(self.tmpdir.name)
+
+    def test_plugin_envelope_includes_protocol_version_1(self) -> None:
+        probe = self.root / "probe.py"
+        probe.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "req = json.loads(sys.stdin.read())\n"
+            "print(json.dumps({'response': str(req.get('protocol_version'))}))\n",
+            encoding="utf-8",
+        )
+        probe.chmod(0o755)
+        spec = plugin_runner.PluginSpec(name="probe", triggers=("probe",), command=(str(probe),))
+        resp, err = plugin_runner.run_plugin_sync(spec, trigger="probe", args="")
+        self.assertIsNone(err)
+        self.assertEqual(resp, "1")
+
+    def test_user_plugin_overrides_bundled_plugin_with_same_name(self) -> None:
+        user_dir = self.root / "user-plugins" / "inbox-note"
+        user_dir.mkdir(parents=True)
+        custom_exe = user_dir / "custom_note.py"
+        custom_exe.write_text("#!/usr/bin/env python3\nprint('custom')\n", encoding="utf-8")
+        custom_exe.chmod(0o755)
+        (user_dir / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "name": "inbox-note",
+                    "description": "Custom override",
+                    "executable": "custom_note.py",
+                    "triggers": ["note"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        catalog = plugin_runner.discover_installed_plugins([self.root / "user-plugins", ROOT / "plugins"])
+        self.assertEqual(catalog["inbox-note"]["_source"], "custom")
+        self.assertEqual(catalog["inbox-note"]["_exe_path"], str(custom_exe.resolve()))
+        self.assertEqual(catalog["bitaxe"]["_source"], "bundled")
+
+    def test_resilient_loader_skips_broken_plugin_and_keeps_healthy_ones(self) -> None:
+        good_exe = self.root / "good.py"
+        good_exe.write_text("#!/usr/bin/env python3\nprint('ok')\n", encoding="utf-8")
+        good_exe.chmod(0o755)
+        cfg = self.root / "plugins.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "future_top_level_key": True,
+                    "plugins": [
+                        {
+                            "name": "broken-wol",
+                            "triggers": ["wake"],
+                            "command": ["/nonexistent/path/wake.py"],
+                        },
+                        {
+                            "name": "good-plugin",
+                            "triggers": ["good"],
+                            "command": [str(good_exe)],
+                            "future_plugin_key": "ignored-safely",
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        specs, triggers, warnings = plugin_runner.load_plugins_config_resilient(cfg)
+        self.assertEqual([s.name for s in specs], ["good-plugin"])
+        self.assertIn("good", triggers)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("broken-wol", warnings[0])
+
+
 if __name__ == "__main__":
     unittest.main()
