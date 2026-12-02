@@ -1482,6 +1482,43 @@ class NostrAgentBridge:
         finally:
             await self.client.shutdown()
 
+    async def send_notification_to_owner(self, message: str) -> bool:
+        """Connect to relays and send a one-shot NIP-17 notification DM to the owner."""
+        text = message.strip()
+        if not text:
+            log.error("Notification message is empty.")
+            return False
+        owner = ns.PublicKey.parse(self.owner_pubkey)
+        for url in self.relays:
+            await self.client.add_relay(ns.RelayUrl.parse(url))
+        try:
+            await self.client.connect(timedelta(seconds=5))
+            ok_timeout = timedelta(seconds=8)
+            delivered_all = True
+            for part in chunk_text(text):
+                rumor = (
+                    ns.EventBuilder(ns.Kind(14), part)
+                    .tags([ns.Tag.public_key(owner)])
+                    .finalize_unsigned(self.bot_pk)
+                )
+                gw = ns.nip59_make_gift_wrap(self.keys, owner, rumor)
+                out = await asyncio.wait_for(
+                    self.client.send_event(gw, ok_timeout=ok_timeout), timeout=12
+                )
+                ok_relays = [str(u) for u in out.success]
+                if not ok_relays:
+                    delivered_all = False
+                    log.error("Failed to deliver NIP-17 notification chunk to any relay.")
+                else:
+                    log.info(
+                        "Sent NIP-17 notification (ok=%s) to %s…",
+                        ok_relays,
+                        owner.to_bech32()[:16],
+                    )
+            return delivered_all
+        finally:
+            await self.client.shutdown()
+
     async def send_reply(self, recipient: ns.PublicKey, text: str, protocol: str) -> None:
         ok_timeout = timedelta(seconds=8)
         eff_proto = "nip17" if NIP17_ONLY else protocol
@@ -2381,13 +2418,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional custom text used with --send-hello.",
     )
+    parser.add_argument(
+        "--notify",
+        default=None,
+        metavar="TEXT_OR_DASH",
+        help="Send a one-shot NIP-17 alert DM to NOSTR_OWNER_PUBKEY and exit (pass '-' to read from stdin).",
+    )
     return parser
 
 
 async def main_async(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     load_env_file(ENV_FILE)
-    if not args.send_hello:
+    one_shot = bool(args.send_hello or args.notify is not None)
+    if not one_shot:
         if AGENT_BACKEND not in {"agy", "command"}:
             log.error("AGENT_BACKEND must be 'agy' or 'command'.")
             return 1
@@ -2440,7 +2484,7 @@ async def main_async(argv: list[str] | None = None) -> int:
     if owner_hex not in allowed:
         log.error("NOSTR_OWNER_PUBKEY is not included in NOSTR_ALLOWED_PUBKEYS.")
         return 1
-    if not args.send_hello and migrate_legacy_ai_state(owner_hex):
+    if not one_shot and migrate_legacy_ai_state(owner_hex):
         log.info("Assigned shared legacy AI state to the owner.")
 
     relays = parse_relays(os.environ.get("NOSTR_RELAYS", ""))
@@ -2460,6 +2504,19 @@ async def main_async(argv: list[str] | None = None) -> int:
     )
     if args.send_hello:
         delivered = await bot.send_hello_to_owner(args.hello_message)
+        return 0 if delivered else 1
+    if args.notify is not None:
+        if args.notify == "-":
+            raw_notify = sys.stdin.read(16_385)
+            if len(raw_notify) > 16_384:
+                raw_notify = raw_notify[:16_384].rstrip() + "\n… [truncated]"
+            notify_text = raw_notify.strip()
+        else:
+            notify_text = args.notify.strip()
+        if not notify_text:
+            log.error("--notify message must not be empty.")
+            return 2
+        delivered = await bot.send_notification_to_owner(notify_text)
         return 0 if delivered else 1
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

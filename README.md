@@ -35,26 +35,41 @@ Most remote interfaces for local CLI AI agents force an awkward trade-off:
 
 ## Example use cases
 
-- **Talk to your local AI CLI from your phone:** run everyday questions on a
-  fast model and deeper technical tasks on a stronger model over Nostr — with
-  credentials, history, and state staying on your own machine.
-- **TOTP-gated read-only inspection (`--mode safe+admin-ro`):** keep normal
-  chat completely tool-free, and unlock scoped read-only file inspection
-  (`Read`, `Glob`, `Grep`) inside a single chosen directory (e.g. `~/Documents`
-  or a project folder) only after entering a 6-digit TOTP code.
-- **Always-on Raspberry Pi homelab gateway:** keep the bridge running on a
-  low-power Pi and wire allowlisted admin actions or custom wrappers for local
-  tasks, such as:
-  - waking a desktop workstation via Wake-on-LAN or scheduling wake times (see
-    [`ideas/wake-on-lan/`](ideas/wake-on-lan/));
-  - toggling local user services (e.g. a Snowflake proxy or scheduled jobs)
-    behind TOTP approval;
-  - controlling local media/devices such as Bluetooth/PipeWire radio (see
+- **Private "second brain" without cloud AI (`--mode safe+admin-ro`):** query
+  an Obsidian/Markdown vault or local document archive (e.g. invoices,
+  contracts, Paperless-ngx exports) from your phone over Nostr. Normal chat
+  stays tool-free; read-only inspection (`Read`, `Glob`, `Grep`) of the chosen
+  directory unlocks only after entering a 6-digit TOTP code, while all files
+  remain strictly local.
+- **Homelab & network control without SSH or exposed webhooks:** run the bridge
+  on an always-on Raspberry Pi or home server and wire allowlisted admin
+  actions or custom wrappers for:
+  - waking a desktop workstation via Wake-on-LAN or managing wake schedules
+    (see [`ideas/wake-on-lan/`](ideas/wake-on-lan/));
+  - toggling local user services (such as a Snowflake proxy, Pi-hole pause,
+    or scheduled jobs) behind TOTP approval;
+  - triggering local-only `127.0.0.1` webhooks (e.g. n8n or Home Assistant)
+    without opening inbound ports;
+  - checking backup/system status (Borg/Restic, disk usage, `systemd` units)
+    and restarting a single service only after TOTP confirmation;
+  - controlling local devices like Bluetooth/PipeWire radio (see
     [`ideas/radio/`](ideas/radio/)) or fingerprint-pinned LocalSend transfers
     (see [`ideas/localsend-media/`](ideas/localsend-media/)).
-- **Quick remote check-ins without VPN setup:** inspect local status, review
-  logs, or trigger a single allowlisted maintenance command from any NIP-17
-  Nostr client.
+- **Proactive alerts with an instant reply channel (`--notify`):** have a
+  backup script, cron job, or `systemd` `OnFailure=` unit push a NIP-17 alert
+  into the same chat thread, then immediately ask the agent for logs or trigger
+  a TOTP-approved fix:
+
+  ```bash
+  ~/.local/share/nostr-agent-bridge/.venv/bin/python \
+    ~/.local/share/nostr-agent-bridge/nostr_bot.py \
+    --notify "Disk usage on /var exceeded 90%"
+  ```
+
+  Pass `--notify -` to read the alert body from standard input.
+- **Developer workflow away from the desk:** monitor long-running builds/tests,
+  summarize local logs, or triage recent diffs/TODOs in a repository over
+  encrypted Nostr DMs.
 
 ## Features
 

@@ -118,6 +118,22 @@ class BridgeOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(delivered)
         self.assertTrue(fake_client.shut_down)
 
+    async def test_send_notification_delivers_nip17_without_republishing_relays(self) -> None:
+        bot, fake_client = self._make_bot(send_success=["wss://nos.lol"])
+        delivered = await bot.send_notification_to_owner("Backup completed cleanly.")
+        self.assertTrue(delivered)
+        self.assertTrue(fake_client.shut_down)
+        kinds = [ev.kind().as_u16() for ev in fake_client.sent_events]
+        self.assertEqual(kinds, [1059])
+        unwrapped = ns.UnwrappedGift.from_gift_wrap(self.owner_keys, fake_client.sent_events[0])
+        self.assertEqual(unwrapped.rumor().content(), "Backup completed cleanly.")
+
+    async def test_send_notification_rejects_empty_text(self) -> None:
+        bot, fake_client = self._make_bot()
+        delivered = await bot.send_notification_to_owner("   ")
+        self.assertFalse(delivered)
+        self.assertEqual(fake_client.sent_events, [])
+
     def test_unauthorized_sender_logging_is_rate_limited(self) -> None:
         bot, _ = self._make_bot()
         stranger_pk = self.stranger_keys.public_key()
