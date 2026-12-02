@@ -13,6 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent
 WRAPPER = ROOT / "examples" / "claude_backend.py"
+ADMIN_WRAPPER = ROOT / "examples" / "claude_admin_readonly_backend.py"
 SESSION_ID = "550e8400-e29b-41d4-a716-446655440000"
 
 
@@ -193,6 +194,75 @@ json.dump(
 
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertIn("invalid session_id", payload["error"])
+
+    def test_admin_readonly_wrapper_rejects_non_admin_requests(self) -> None:
+        env = os.environ.copy()
+        env["FAKE_ARGS_FILE"] = str(self.args_file)
+        process = subprocess.run(
+            [
+                sys.executable,
+                str(ADMIN_WRAPPER),
+                "--claude-bin",
+                str(self.fake_claude),
+                "--allow-dir",
+                self.tempdir.name,
+            ],
+            input=json.dumps(
+                {
+                    "prompt": "List files.",
+                    "conversation_id": SESSION_ID,
+                    "admin_mode": False,
+                    "model": "sonnet",
+                }
+            ),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        payload = json.loads(process.stdout)
+        self.assertIn("admin_mode=true", payload["error"])
+        self.assertFalse(self.args_file.exists())
+
+    def test_admin_readonly_wrapper_uses_scoped_tools_without_resume(self) -> None:
+        env = os.environ.copy()
+        env["FAKE_ARGS_FILE"] = str(self.args_file)
+        process = subprocess.run(
+            [
+                sys.executable,
+                str(ADMIN_WRAPPER),
+                "--claude-bin",
+                str(self.fake_claude),
+                "--allow-dir",
+                self.tempdir.name,
+            ],
+            input=json.dumps(
+                {
+                    "prompt": "List hidden files.",
+                    "conversation_id": SESSION_ID,
+                    "admin_mode": True,
+                    "model": "sonnet",
+                }
+            ),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        payload = json.loads(process.stdout)
+        self.assertEqual(payload, {"response": "Wrapper response"})
+        invocation = json.loads(self.args_file.read_text(encoding="utf-8"))
+        args = invocation["args"]
+        self.assertEqual(args[args.index("--tools") + 1], "Read,Glob,Grep")
+        self.assertEqual(args[args.index("--allowedTools") + 1], "Read,Glob,Grep")
+        self.assertEqual(args[args.index("--disallowedTools") + 1], "mcp__*")
+        self.assertEqual(args[args.index("--permission-prompts") + 1], "none")
+        self.assertEqual(args[args.index("--add-dir") + 1], str(Path(self.tempdir.name).resolve()))
+        self.assertNotIn("--resume", args)
 
 if __name__ == "__main__":
     unittest.main()

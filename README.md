@@ -79,8 +79,17 @@ journalctl --user -u nostr-agent-bridge.service -f
 
 `init_bridge.py` generates a dedicated bot keypair, prints only the bot's `npub`
 (never the `nsec`), and writes `env` and `model-routing.json` with mode `0600`
-for a `claude`, `echo`, or `manual` preset. It refuses to overwrite an already
-configured `env` file unless `--force` is passed.
+for a `claude`, `echo`, or `manual` preset. With `--preset claude`, you can
+choose between:
+
+- `--mode safe` (default): tool-free chat only (`NOSTR_ENABLE_ADMIN=0`);
+- `--mode safe+admin-ro`: keeps normal chats tool-free and configures a
+  TOTP-gated read-only admin wrapper
+  (`examples/claude_admin_readonly_backend.py`) scoped to one directory you
+  specify (`--admin-dir`).
+
+`init_bridge.py` refuses to overwrite an already configured `env` file unless
+`--force` is passed.
 
 The installer does not overwrite an existing environment file. It installs:
 
@@ -202,6 +211,27 @@ Nostr relays, consider using a longer period (for example `--period 60` and
 `NOSTR_ADMIN_TOTP_PERIOD=60`) together with a flexible authenticator app that
 respects custom TOTP periods, such as **KeePassXC**, **KeePassDX**, or
 **Aegis**.
+
+### Scoped admin wrappers (read-only vs. allowlisted actions)
+
+The repository ships [`examples/claude_admin_readonly_backend.py`](examples/claude_admin_readonly_backend.py)
+as a safe starting point for TOTP-approved read-only inspection (`Read`, `Glob`,
+`Grep` confined to explicit `--allow-dir` paths, never reusing safe-mode
+sessions).
+
+If you want TOTP-approved tasks to perform concrete host actions — such as
+toggling a user service (e.g. a Snowflake proxy), triggering Wake-on-LAN, or
+managing scheduled jobs — copy the admin wrapper to your private config
+directory and allowlist only the exact commands you intend to expose instead of
+granting unrestricted shell access, for example:
+
+```text
+--tools Read,Glob,Grep,Bash
+--allowedTools "Read,Glob,Grep,Bash(systemctl --user start snowflake*),Bash(systemctl --user stop snowflake*),Bash(/usr/local/bin/wake-desktop)"
+```
+
+Keep the bridge running as an unprivileged user (no passwordless `sudo`) and
+never reuse a privileged wrapper as `AGENT_COMMAND`.
 
 ## Ideas, not core features
 

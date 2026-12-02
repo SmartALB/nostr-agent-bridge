@@ -335,6 +335,52 @@ class InitBridgeTests(unittest.TestCase):
         self.assertEqual(forced_rc, 0)
         self.assertNotEqual((config_dir / "env").read_text(encoding="utf-8"), original_env)
 
+    def test_init_safe_plus_admin_ro_configures_totp_and_readonly_wrapper(self) -> None:
+        install_dir = self.root / "share"
+        config_dir = self.root / "config"
+        state_dir = self.root / "state"
+        allowed_dir = self.root / "docs"
+        allowed_dir.mkdir(parents=True)
+
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            rc = init_bridge.main(
+                [
+                    "--owner",
+                    self.owner_npub,
+                    "--preset",
+                    "claude",
+                    "--mode",
+                    "safe+admin-ro",
+                    "--admin-dir",
+                    str(allowed_dir),
+                    "--totp-period",
+                    "60",
+                    "--claude-bin",
+                    "/usr/local/bin/claude",
+                    "--install-dir",
+                    str(install_dir),
+                    "--config-dir",
+                    str(config_dir),
+                    "--state-dir",
+                    str(state_dir),
+                ]
+            )
+        self.assertEqual(rc, 0)
+        out = stdout.getvalue()
+        self.assertIn("otpauth://totp/", out)
+        self.assertIn("period=60", out)
+        self.assertNotIn("nsec1", out)
+
+        env_text = (config_dir / "env").read_text(encoding="utf-8")
+        self.assertIn("NOSTR_ENABLE_ADMIN=1", env_text)
+        self.assertIn("NOSTR_ADMIN_TOTP_PERIOD=60", env_text)
+        self.assertIn(
+            f"AGENT_ADMIN_COMMAND={install_dir}/examples/claude_admin_readonly_backend.py "
+            f"--allow-dir {allowed_dir.resolve()} --claude-bin /usr/local/bin/claude",
+            env_text,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
