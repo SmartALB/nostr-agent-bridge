@@ -309,6 +309,8 @@ to Nostr/TOTP secrets, and can optionally require a 6-digit TOTP code
 
 Bundled reference plugins live under [`plugins/`](plugins/):
 
+- [`plugins/bitaxe/`](plugins/bitaxe/) — monitor (and optionally TOTP-restart)
+  a local Bitaxe miner via the AxeOS REST API;
 - [`plugins/inbox-note/`](plugins/inbox-note/) — idempotent Markdown inbox
   capture with `request_id` deduplication;
 - [`plugins/service-toggle/`](plugins/service-toggle/) — TOTP-gated,

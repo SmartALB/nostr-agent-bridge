@@ -103,6 +103,8 @@ arbitrary executables.
 
 ## Bundled reference plugins
 
+- [`bitaxe/`](bitaxe/) — monitor (and optionally TOTP-restart) a local Bitaxe
+  miner via the AxeOS REST API.
 - [`inbox-note/`](inbox-note/) — idempotent Markdown inbox capture (e.g. for
   Obsidian or plain text notes) with `request_id` deduplication.
 - [`service-toggle/`](service-toggle/) — TOTP-gated, allowlisted

@@ -38,6 +38,8 @@ jobs:
           test -x "$root/data/nostr-agent-bridge/examples/echo_backend.py"
           test -x "$root/data/nostr-agent-bridge/examples/claude_backend.py"
           test -x "$root/data/nostr-agent-bridge/examples/claude_admin_readonly_backend.py"
+          test -x "$root/data/nostr-agent-bridge/plugins/bitaxe/bitaxe_plugin.py"
+          test -f "$root/data/nostr-agent-bridge/plugins/bitaxe/plugin.json"
           test -x "$root/data/nostr-agent-bridge/plugins/inbox-note/inbox_note.py"
           test -f "$root/data/nostr-agent-bridge/plugins/inbox-note/plugin.json"
           test -x "$root/data/nostr-agent-bridge/plugins/service-toggle/service_toggle.py"

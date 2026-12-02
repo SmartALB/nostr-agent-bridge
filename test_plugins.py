@@ -19,6 +19,7 @@ import totp_util
 
 
 ROOT = Path(__file__).resolve().parent
+BITAXE_PLUGIN = ROOT / "plugins" / "bitaxe" / "bitaxe_plugin.py"
 INBOX_PLUGIN = ROOT / "plugins" / "inbox-note" / "inbox_note.py"
 SERVICE_PLUGIN = ROOT / "plugins" / "service-toggle" / "service_toggle.py"
 
@@ -283,6 +284,60 @@ class BridgePluginDispatchTests(unittest.IsolatedAsyncioTestCase):
                 await bot.handle_command(owner_pk, code2, "nip17", request_id="r5")
                 self.assertIn("disabled and unloaded live", reply_mock.await_args_list[-1].args[1])
                 self.assertNotIn("note", bot.plugin_triggers)
+
+
+class BitaxePluginTests(unittest.TestCase):
+    def test_rejects_public_and_link_local_hosts(self) -> None:
+        for bad_ip in ("8.8.8.8", "169.254.169.254", "127.0.0.1"):
+            proc = subprocess.run(
+                [sys.executable, str(BITAXE_PLUGIN), "--host", bad_ip],
+                input=json.dumps({"trigger": "bitaxe", "args": "status", "admin_approved": False}),
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertIn("private LAN IPv4", json.loads(proc.stdout)["error"])
+
+    def test_restart_requires_totp_approval(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(BITAXE_PLUGIN), "--host", "192.168.1.50"],
+            input=json.dumps({"trigger": "bitaxe", "args": "restart", "admin_approved": False}),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertIn("requires TOTP approval", json.loads(proc.stdout)["error"])
+
+    def test_format_status_includes_efficiency_and_temp_warning(self) -> None:
+        sys.path.insert(0, str(BITAXE_PLUGIN.parent))
+        try:
+            import bitaxe_plugin
+        finally:
+            sys.path.pop(0)
+        text = bitaxe_plugin.format_status(
+            "192.168.1.50",
+            {
+                "hostname": "bitaxe-gamma",
+                "ASICModel": "BM1370",
+                "version": "v2.6.0",
+                "hashRate": 1200.0,
+                "power": 18.0,
+                "temp": 66.5,
+                "vrTemp": 61.0,
+                "fanrpm": 4200,
+                "sharesAccepted": 150,
+                "sharesRejected": 1,
+                "bestDiff": "1.4G",
+                "uptimeSeconds": 90061,
+            },
+        )
+        self.assertIn("bitaxe-gamma (BM1370, AxeOS v2.6.0)", text)
+        self.assertIn("1.20 TH/s", text)
+        self.assertIn("15.0 J/TH", text)
+        self.assertIn("High ASIC temp: 66.5°C", text)
+        self.assertIn("1d 1h 1m", text)
 
 
 if __name__ == "__main__":
