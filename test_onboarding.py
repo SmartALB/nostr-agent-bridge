@@ -173,6 +173,30 @@ class BridgeOnboardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ok)
         self.assertIn("temporarily locked", reply_mock.await_args.args[1])
 
+    async def test_need_admin_is_not_queued_when_admin_mode_is_disabled(self) -> None:
+        bot, _ = self._make_bot()
+        owner_pk = self.owner_keys.public_key()
+        with (
+            patch.object(nostr_bot, "admin_backend_ready", return_value=False),
+            patch.object(nostr_bot, "AGENT_BACKEND", "command"),
+            patch.object(
+                nostr_bot,
+                "run_command_backend_sync",
+                return_value=(
+                    "Tools are disabled in safe mode.\n[[NEED_ADMIN: list hidden files]]",
+                    None,
+                    None,
+                ),
+            ),
+            patch.object(bot, "send_reply", new_callable=AsyncMock) as reply_mock,
+        ):
+            await bot.handle_agent_prompt(owner_pk, "list hidden files", "nip17")
+        self.assertEqual(bot._pending_admin, {})
+        final_reply = reply_mock.await_args_list[-1].args[1]
+        self.assertIn("Tools are disabled in safe mode.", final_reply)
+        self.assertNotIn("2FA code", final_reply)
+        self.assertNotIn("NEED_ADMIN", final_reply)
+
 
 class TotpCliTests(unittest.TestCase):
     def test_generate_cli_defaults_to_30s_and_mentions_longer_periods(self) -> None:
