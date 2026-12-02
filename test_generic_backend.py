@@ -94,7 +94,11 @@ class GenericCommandBackendTests(unittest.TestCase):
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline:
                 stat_file = Path(f"/proc/{child_pid}/stat")
-                if not stat_file.exists() or stat_file.read_text().split()[2] == "Z":
+                try:
+                    stat_text = stat_file.read_text(encoding="utf-8")
+                except (FileNotFoundError, ProcessLookupError):
+                    break
+                if stat_text.split()[2] == "Z":
                     break
                 time.sleep(0.02)
             else:

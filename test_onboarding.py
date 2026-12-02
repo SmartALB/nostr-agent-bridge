@@ -5,7 +5,7 @@ import os
 import stat
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -256,55 +256,58 @@ class InitBridgeTests(unittest.TestCase):
         config_dir = self.root / "config"
         install_dir = self.root / "share"
         state_dir = self.root / "state"
-        first_rc = init_bridge.main(
-            [
-                "--owner",
-                self.owner_npub,
-                "--preset",
-                "echo",
-                "--install-dir",
-                str(install_dir),
-                "--config-dir",
-                str(config_dir),
-                "--state-dir",
-                str(state_dir),
-            ]
-        )
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            first_rc = init_bridge.main(
+                [
+                    "--owner",
+                    self.owner_npub,
+                    "--preset",
+                    "echo",
+                    "--install-dir",
+                    str(install_dir),
+                    "--config-dir",
+                    str(config_dir),
+                    "--state-dir",
+                    str(state_dir),
+                ]
+            )
         self.assertEqual(first_rc, 0)
         original_env = (config_dir / "env").read_text(encoding="utf-8")
 
-        second_rc = init_bridge.main(
-            [
-                "--owner",
-                self.owner_npub,
-                "--preset",
-                "echo",
-                "--install-dir",
-                str(install_dir),
-                "--config-dir",
-                str(config_dir),
-                "--state-dir",
-                str(state_dir),
-            ]
-        )
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            second_rc = init_bridge.main(
+                [
+                    "--owner",
+                    self.owner_npub,
+                    "--preset",
+                    "echo",
+                    "--install-dir",
+                    str(install_dir),
+                    "--config-dir",
+                    str(config_dir),
+                    "--state-dir",
+                    str(state_dir),
+                ]
+            )
         self.assertEqual(second_rc, 1)
         self.assertEqual((config_dir / "env").read_text(encoding="utf-8"), original_env)
 
-        forced_rc = init_bridge.main(
-            [
-                "--owner",
-                self.owner_npub,
-                "--preset",
-                "echo",
-                "--install-dir",
-                str(install_dir),
-                "--config-dir",
-                str(config_dir),
-                "--state-dir",
-                str(state_dir),
-                "--force",
-            ]
-        )
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            forced_rc = init_bridge.main(
+                [
+                    "--owner",
+                    self.owner_npub,
+                    "--preset",
+                    "echo",
+                    "--install-dir",
+                    str(install_dir),
+                    "--config-dir",
+                    str(config_dir),
+                    "--state-dir",
+                    str(state_dir),
+                    "--force",
+                ]
+            )
         self.assertEqual(forced_rc, 0)
         self.assertNotEqual((config_dir / "env").read_text(encoding="utf-8"), original_env)
 
