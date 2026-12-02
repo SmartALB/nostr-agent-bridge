@@ -136,7 +136,10 @@ It may return plain text, or:
 
 On failure it may exit nonzero or return `{"error":"..."}`. The bridge passes
 only `PATH`, `HOME`, `LANG`, and `LC_ALL` to this subprocess; wrappers should
-load their own provider credentials. See `examples/echo_backend.py`.
+load their own provider credentials. If your wrapper invokes a coding-agent CLI
+with tools disabled, override its default coding-agent system prompt (as in
+`examples/claude_backend.py`) so the model does not hallucinate tool calls. See
+`examples/echo_backend.py`.
 
 ### Claude Code example
 
