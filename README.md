@@ -6,6 +6,56 @@ No inbound HTTP port, public web UI, Telegram bot, or Discord bot is required.
 > **Alpha:** the core is tested and installable, but the Nostr transport has not
 > yet been tested in CI against live relays.
 
+## Why this exists
+
+Most remote interfaces for local CLI AI agents force an awkward trade-off:
+
+- **Centralized chat bots** (Telegram, Discord, Slack) rely on third-party bot
+  tokens and expose social/timing metadata to a central platform.
+- **Self-hosted web UIs** require inbound ports, reverse proxies, DNS, or a
+  permanent VPN on every client device.
+- **Ad-hoc shell bots** either leave the agent powerless or expose unrestricted
+  host access without a second factor or protection against duplicate relay
+  deliveries.
+
+`nostr-agent-bridge` combines three ideas to avoid those compromises:
+
+1. **Outbound-only NIP-17 transport:** your Raspberry Pi or Linux workstation
+   connects *outbound* to Nostr relays — no open ports, no bot tokens,
+   end-to-end encrypted with Gift Wrap metadata protection, and usable from any
+   NIP-17 client on mobile or desktop.
+2. **Safe-by-default with one-action TOTP escalation:** normal chat runs in a
+   tool-free safe mode. When a request needs privileges (via `!admin` or a
+   safe-mode `[[NEED_ADMIN: ...]]` handoff), the bridge shows you the exact
+   task and requires a fresh 6-digit TOTP code for that single run — never
+   leaving an open admin session behind.
+3. **Built for real side effects:** SQLite-backed idempotency suppresses
+   duplicate relay events, and model routing with quota cooldowns balances fast
+   and deep models automatically.
+
+## Example use cases
+
+- **Talk to your local AI CLI from your phone:** run everyday questions on a
+  fast model and deeper technical tasks on a stronger model over Nostr — with
+  credentials, history, and state staying on your own machine.
+- **TOTP-gated read-only inspection (`--mode safe+admin-ro`):** keep normal
+  chat completely tool-free, and unlock scoped read-only file inspection
+  (`Read`, `Glob`, `Grep`) inside a single chosen directory (e.g. `~/Documents`
+  or a project folder) only after entering a 6-digit TOTP code.
+- **Always-on Raspberry Pi homelab gateway:** keep the bridge running on a
+  low-power Pi and wire allowlisted admin actions or custom wrappers for local
+  tasks, such as:
+  - waking a desktop workstation via Wake-on-LAN or scheduling wake times (see
+    [`ideas/wake-on-lan/`](ideas/wake-on-lan/));
+  - toggling local user services (e.g. a Snowflake proxy or scheduled jobs)
+    behind TOTP approval;
+  - controlling local media/devices such as Bluetooth/PipeWire radio (see
+    [`ideas/radio/`](ideas/radio/)) or fingerprint-pinned LocalSend transfers
+    (see [`ideas/localsend-media/`](ideas/localsend-media/)).
+- **Quick remote check-ins without VPN setup:** inspect local status, review
+  logs, or trigger a single allowlisted maintenance command from any NIP-17
+  Nostr client.
+
 ## Features
 
 - NIP-17 Gift Wrap transport; legacy NIP-04 can be enabled explicitly
