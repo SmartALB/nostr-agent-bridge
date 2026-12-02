@@ -318,10 +318,32 @@ Bundled reference plugins live under [`plugins/`](plugins/):
   allowlisted `systemctl --user` service controller.
 
 See [`plugins/README.md`](plugins/README.md) for the protocol, security model,
-and example `plugins.json`, and
-[`docs/compatibility.md`](docs/compatibility.md) for the upgrade contract
-(user-owned plugins in `~/.config/nostr-agent-bridge/plugins/` override bundled
-plugins and survive every core update).
+and example `plugins.json`.
+
+## Upgrades & backwards compatibility
+
+Core updates (`git pull && ./install.sh`) are designed not to break
+operator-owned plugins, wrappers, or configurations:
+
+- **Strict directory separation:** `./install.sh` updates only
+  `~/.local/share/nostr-agent-bridge/` and never overwrites
+  `~/.config/nostr-agent-bridge/` (`env`, `model-routing.json`, `plugins.json`,
+  and custom plugins under `~/.config/nostr-agent-bridge/plugins/`) or
+  `~/.local/state/nostr-agent-bridge/`.
+- **Custom plugin override:** plugins in `~/.config/nostr-agent-bridge/plugins/`
+  take precedence over bundled plugins of the same name and survive every core
+  update.
+- **Stable `protocol_version: 1` contract:** plugins and command backends
+  receive `"protocol_version": 1`; existing v1 fields remain stable, new fields
+  are additive only, and unknown config keys are ignored.
+- **Fault isolation on startup:** if a single entry in `plugins.json` is
+  broken, the bridge logs a warning and skips only that entry while keeping the
+  core and all other plugins running.
+- **Background customizings:** keep periodic tasks (such as Wake-on-LAN
+  schedules) in independent `systemd --user` timers calling
+  `nostr_bot.py --notify` instead of patching `nostr_bot.py`.
+
+See [`docs/compatibility.md`](docs/compatibility.md) for the full contract.
 
 ## Ideas, not core features
 
