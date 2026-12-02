@@ -35,6 +35,23 @@ Nostr client → relays → bridge
 See [docs/architecture.md](docs/architecture.md) and
 [SECURITY.md](SECURITY.md).
 
+## Keychat interoperability
+
+In the tested Keychat flow, the bridge must send the first regular NIP-17
+message to the owner. If the Keychat user starts the conversation first,
+Keychat may send `type=101` Signal-protocol setup messages instead of a regular
+NIP-17 chat message, and the conversation may not become usable by this bridge.
+
+Treat an initial bot-to-owner NIP-17 DM as a deployment requirement when using
+Keychat. The bridge does not implement Keychat's separate Signal protocol, and
+Signal control packets must not be forwarded to the agent backend. Automated,
+persistently idempotent initial-contact delivery is not yet implemented in this
+alpha release.
+
+This is observed Keychat interoperability behavior, not a requirement of the
+NIP-17 specification. See
+[docs/architecture.md](docs/architecture.md#keychat-initial-contact).
+
 ## Install
 
 Requirements:

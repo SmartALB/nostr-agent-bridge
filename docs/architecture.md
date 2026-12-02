@@ -25,6 +25,33 @@ Its process boundaries are:
 8. The result is split into relay-safe chunks and returned using the incoming
    protocol.
 
+## Keychat initial contact
+
+Testing with Keychat showed an ordering requirement at the client integration
+boundary: the bot should send the first regular NIP-17 DM to the owner before
+the owner attempts to start the chat in Keychat. When the Keychat user starts
+first, the bridge may receive Keychat Signal-protocol setup messages such as a
+JSON control packet with `type=101`, while a usable regular NIP-17 conversation
+is not established.
+
+The generic bridge supports NIP-17 transport only; it does not implement
+Keychat's separate Signal protocol. Keychat control packets are protocol data,
+not agent prompts, and must be ignored rather than passed to the backend.
+
+An initial bot-to-owner DM is therefore a deployment prerequisite for the
+tested Keychat setup. The alpha implementation does not yet automate this
+initial contact. A future implementation should:
+
+1. send only to the explicitly configured owner;
+2. run only after at least one configured relay is connected;
+3. persist successful delivery per bot/owner pair to avoid restart spam;
+4. retry only when no relay acknowledged the event;
+5. provide an explicit reset or resend operation;
+6. avoid logging the message body by default.
+
+This behavior is an empirical Keychat compatibility constraint and is not part
+of the NIP-17 protocol itself.
+
 ## Trust boundaries
 
 - **Relays are untrusted.** Duplicate, delayed, malformed, and replayed events

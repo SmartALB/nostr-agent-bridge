@@ -28,6 +28,11 @@ NIP-17 hides message content from relays and reduces exposed metadata, but it
 does not hide all network metadata. Relays and network observers can still
 learn timing, traffic patterns, relay usage, and connection addresses.
 
+For the tested Keychat integration, the bot must initiate the regular NIP-17
+conversation with the owner. This initial message exposes the same timing and
+relay metadata as any other NIP-17 message. Do not treat Keychat `type=101`
+Signal-protocol setup packets as commands or forward them to the agent backend.
+
 Pending admin tasks and backend conversation IDs are stored locally in the
 private state directory. Operators must apply an appropriate backup and
 retention policy to that directory.
