@@ -69,6 +69,7 @@ load_env_file(ENV_FILE)
 
 import nostr_sdk as ns
 
+from plugin_runner import PluginSpec, load_plugins_config, run_plugin_sync
 from totp_util import verify_totp
 
 logging.basicConfig(
@@ -89,6 +90,9 @@ ROUTING_CONFIG_FILE = Path(
 )
 IDEMPOTENCY_DB_FILE = Path(
     os.environ.get("NOSTR_IDEMPOTENCY_DB", str(STATE_DIR / "idempotency.sqlite3"))
+)
+PLUGINS_CONFIG_FILE = Path(
+    os.environ.get("NOSTR_PLUGINS_FILE", str(CONFIG_DIR / "plugins.json"))
 )
 AGY_SAFE_SETTINGS = Path(
     os.environ.get("AGY_SAFE_SETTINGS", str(CONFIG_DIR / "agy-safe.json"))
@@ -1254,6 +1258,8 @@ class NostrAgentBridge:
         self._admin_fails: deque[float] = deque()
         self._admin_lockout_until = 0.0
         self._pending_admin: dict[str, tuple[str, float, str | None, str]] = {}
+        self._pending_plugin: dict[str, tuple[PluginSpec, str, str, float, str | None, str]] = {}
+        self.plugins, self.plugin_triggers = load_plugins_config(PLUGINS_CONFIG_FILE)
         self._stop_event = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
         self._unauthorized_log_times: dict[str, float] = {}
@@ -1888,6 +1894,87 @@ class NostrAgentBridge:
                     response = clean_response
                 await self.send_reply(sender, response.rstrip() + model_footer, protocol)
 
+    async def _verify_totp_only(
+        self,
+        sender: ns.PublicKey,
+        code: str,
+        protocol: str,
+    ) -> tuple[bool, int]:
+        if not self._is_owner(sender):
+            log.warning("Rejected 2FA attempt by a non-owner.")
+            await self.send_reply(sender, "🔒 Admin actions are restricted to the owner.", protocol)
+            return False, -1
+        now = time.time()
+        if now < self._admin_lockout_until:
+            rem = int(self._admin_lockout_until - now) + 1
+            await self.send_reply(sender, f"🔒 Admin access is temporarily locked ({rem}s).", protocol)
+            return False, -1
+
+        secret = os.environ.get("NOSTR_ADMIN_TOTP_SECRET", "").strip()
+        if not secret:
+            await self.send_reply(
+                sender,
+                "⚠️ 2FA is not configured (NOSTR_ADMIN_TOTP_SECRET is missing).",
+                protocol,
+            )
+            return False, -1
+
+        state = load_bot_state()
+        last_step = int(state.get("last_used_totp_step", -1))
+        ok, matched_step = verify_totp(secret, code, last_used_step=last_step, period=ADMIN_TOTP_PERIOD)
+        if not ok:
+            self._admin_fails.append(now)
+            while self._admin_fails and now - self._admin_fails[0] > 600:
+                self._admin_fails.popleft()
+            if len(self._admin_fails) >= ADMIN_MAX_FAILS:
+                self._admin_lockout_until = now + ADMIN_LOCKOUT_SECONDS
+                self._admin_fails.clear()
+                self._clear_pending_admin(sender.to_hex())
+                self._pending_plugin.pop(sender.to_hex(), None)
+                self._save_admin_lockout()
+                log.warning(
+                    "Admin 2FA locked for %ds after too many failed attempts.",
+                    ADMIN_LOCKOUT_SECONDS,
+                )
+                await self.send_reply(
+                    sender,
+                    "🔒 Too many incorrect 2FA codes — locked for 5 minutes.",
+                    protocol,
+                )
+            else:
+                self._save_admin_lockout()
+                log.warning("Invalid or already used admin 2FA code.")
+                await self.send_reply(sender, "❌ Invalid or already used 2FA code.", protocol)
+            return False, -1
+
+        self._consume_totp_step(sender.to_hex(), matched_step)
+        return True, matched_step
+
+    async def _run_plugin_and_reply(
+        self,
+        sender: ns.PublicKey,
+        spec: PluginSpec,
+        trigger: str,
+        plugin_args: str,
+        protocol: str,
+        *,
+        request_id: str | None = None,
+        admin_approved: bool = False,
+    ) -> None:
+        response, err = await asyncio.to_thread(
+            run_plugin_sync,
+            spec,
+            trigger=trigger,
+            args=plugin_args,
+            request_id=request_id,
+            admin_approved=admin_approved,
+        )
+        if err:
+            log.warning("Plugin '%s' failed (request=%s): %s", spec.name, request_id or "-", err)
+            await self.send_reply(sender, f"❌ Plugin ({spec.name}): {err}", protocol)
+            return
+        await self.send_reply(sender, response, protocol)
+
     async def _verify_and_run_admin(
         self,
         sender: ns.PublicKey,
@@ -2078,6 +2165,42 @@ class NostrAgentBridge:
                 # Any other message abandons the pending admin request safely
                 self._clear_pending_admin(sender_hex)
 
+        # 1b. Pending 2-step TOTP plugin command
+        pending_plugins = getattr(self, "_pending_plugin", None)
+        pending_plugin = pending_plugins.get(sender_hex) if pending_plugins is not None else None
+        if pending_plugin is not None:
+            spec, p_trigger, p_args, p_expires, p_req_id, p_proto = pending_plugin
+            same_origin = protocol == p_proto
+            if time.time() > p_expires:
+                self._pending_plugin.pop(sender_hex, None)
+            elif same_origin and is_single_word and first in ("cancel", "abbruch", "stop"):
+                self._pending_plugin.pop(sender_hex, None)
+                await self.send_reply(sender, f"❎ Pending plugin action ({spec.name}) cancelled.", protocol)
+                return
+            elif same_origin and re.fullmatch(r"\d{3}[ -]?\d{3}", cleaned):
+                log.info(
+                    "Message from %s (%s): '******' (2FA for pending plugin '%s')",
+                    sender.to_bech32()[:16],
+                    protocol,
+                    spec.name,
+                )
+                ok, matched_step = await self._verify_totp_only(sender, cleaned, protocol)
+                if ok:
+                    self._pending_plugin.pop(sender_hex, None)
+                    log.info("Plugin 2FA accepted (plugin=%s, step=%d, request=%s)", spec.name, matched_step, p_req_id or "-")
+                    await self._run_plugin_and_reply(
+                        sender,
+                        spec,
+                        p_trigger,
+                        p_args,
+                        protocol,
+                        request_id=p_req_id,
+                        admin_approved=True,
+                    )
+                return
+            elif same_origin:
+                self._pending_plugin.pop(sender_hex, None)
+
         # Never log or forward a standalone TOTP without a matching pending task.
         if re.fullmatch(r"\d{3}[ -]?\d{3}", cleaned):
             log.info(
@@ -2132,6 +2255,64 @@ class NostrAgentBridge:
             request_id or "-",
             log_content(cleaned),
         )
+
+        if is_single_word and first in ("plugins", "/plugins"):
+            active_plugins = getattr(self, "plugins", [])
+            if not active_plugins:
+                await self.send_reply(
+                    sender,
+                    "🔌 No plugins are enabled. Configure plugins.json to opt in.",
+                    protocol,
+                )
+                return
+            lines = ["🔌 Enabled plugins:"]
+            for spec in active_plugins:
+                lock = " (2FA)" if spec.requires_totp else ""
+                lines.append(f"• {spec.name}{lock}: {', '.join(spec.triggers)}")
+            await self.send_reply(sender, "\n".join(lines), protocol)
+            return
+
+        plugin_spec = getattr(self, "plugin_triggers", {}).get(first)
+        if plugin_spec is not None:
+            plugin_args = cleaned.split(None, 1)[1].strip() if len(parts) > 1 else ""
+            if plugin_spec.requires_totp:
+                if not os.environ.get("NOSTR_ADMIN_TOTP_SECRET", "").strip():
+                    await self.send_reply(
+                        sender,
+                        f"🔒 Plugin '{plugin_spec.name}' requires 2FA, but NOSTR_ADMIN_TOTP_SECRET is not configured.",
+                        protocol,
+                    )
+                    return
+                expires_at = time.time() + ADMIN_PENDING_TTL_SECONDS
+                self._pending_plugin[sender_hex] = (
+                    plugin_spec,
+                    first,
+                    plugin_args,
+                    expires_at,
+                    request_id,
+                    protocol,
+                )
+                summary = f"{first} {plugin_args}".strip()
+                await self.send_reply(
+                    sender,
+                    (
+                        f"🔐 Plugin '{plugin_spec.name}' requires 2FA approval:\n“{summary}”\n\n"
+                        "Now send only your 6-digit 2FA code "
+                        f"(valid for {ADMIN_PENDING_TTL_SECONDS}s, or send “cancel”)."
+                    ),
+                    protocol,
+                )
+                return
+            await self._run_plugin_and_reply(
+                sender,
+                plugin_spec,
+                first,
+                plugin_args,
+                protocol,
+                request_id=request_id,
+                admin_approved=False,
+            )
+            return
 
         if first in ("route", "/route", "routing", "/routing"):
             if is_single_word:

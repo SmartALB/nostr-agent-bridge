@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Strict opt-in subprocess plugin loader and runner for nostr-agent-bridge."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+PLUGIN_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+TRIGGER_RE = re.compile(r"^[!/]?[a-z0-9][a-z0-9_-]{0,31}$")
+RESERVED_TRIGGERS = frozenset(
+    {
+        "status",
+        "/status",
+        "help",
+        "/help",
+        "hilfe",
+        "/hilfe",
+        "model",
+        "/model",
+        "modell",
+        "/modell",
+        "route",
+        "/route",
+        "routing",
+        "/routing",
+        "new",
+        "/new",
+        "reset",
+        "/reset",
+        "cancel",
+        "abbruch",
+        "stop",
+        "plugins",
+        "/plugins",
+        "!admin",
+        "/admin",
+        "!sudo",
+        "/sudo",
+    }
+)
+
+
+@dataclass(frozen=True)
+class PluginSpec:
+    name: str
+    triggers: tuple[str, ...]
+    command: tuple[str, ...]
+    requires_totp: bool = False
+    timeout_seconds: int = 15
+    workdir: str | None = None
+
+
+def load_plugins_config(path: Path) -> tuple[list[PluginSpec], dict[str, PluginSpec]]:
+    """Load and strictly validate optional plugins.json. Missing file -> no plugins."""
+    if not path.exists():
+        return [], {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Could not read plugins config {path}: {exc}") from exc
+
+    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
+        raise ValueError("plugins.json must be a JSON object with schema_version=1.")
+    entries = raw.get("plugins")
+    if not isinstance(entries, list):
+        raise ValueError("plugins.json 'plugins' must be a list.")
+
+    specs: list[PluginSpec] = []
+    trigger_map: dict[str, PluginSpec] = {}
+    seen_names: set[str] = set()
+
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ValueError(f"plugins[{idx}] must be a JSON object.")
+        if entry.get("enabled", True) is False:
+            continue
+
+        name = entry.get("name")
+        if not isinstance(name, str) or PLUGIN_NAME_RE.fullmatch(name) is None:
+            raise ValueError(f"plugins[{idx}].name is invalid: {name!r}")
+        if name in seen_names:
+            raise ValueError(f"Duplicate plugin name: {name}")
+        seen_names.add(name)
+
+        raw_triggers = entry.get("triggers")
+        if not isinstance(raw_triggers, list) or not raw_triggers:
+            raise ValueError(f"Plugin '{name}' must define a non-empty triggers list.")
+        triggers: list[str] = []
+        for raw_trig in raw_triggers:
+            if not isinstance(raw_trig, str):
+                raise ValueError(f"Plugin '{name}' has a non-string trigger.")
+            trig = raw_trig.strip().lower()
+            if TRIGGER_RE.fullmatch(trig) is None:
+                raise ValueError(f"Plugin '{name}' has an invalid trigger: {raw_trig!r}")
+            if trig in RESERVED_TRIGGERS:
+                raise ValueError(f"Plugin '{name}' cannot use reserved trigger: {trig!r}")
+            if trig in trigger_map or trig in triggers:
+                raise ValueError(f"Duplicate trigger across plugins: {trig!r}")
+            triggers.append(trig)
+
+        raw_cmd = entry.get("command")
+        if (
+            not isinstance(raw_cmd, list)
+            or not raw_cmd
+            or not all(isinstance(part, str) and part for part in raw_cmd)
+        ):
+            raise ValueError(f"Plugin '{name}' command must be a non-empty list of strings.")
+        exe = raw_cmd[0]
+        if not os.path.isabs(exe) or not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+            raise ValueError(
+                f"Plugin '{name}' executable must be an absolute executable path: {exe}"
+            )
+
+        requires_totp = entry.get("requires_totp", False)
+        if not isinstance(requires_totp, bool):
+            raise ValueError(f"Plugin '{name}' requires_totp must be a boolean.")
+
+        timeout = entry.get("timeout_seconds", 15)
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or not (1 <= timeout <= 120):
+            raise ValueError(f"Plugin '{name}' timeout_seconds must be an integer between 1 and 120.")
+
+        workdir = entry.get("workdir")
+        if workdir is not None:
+            if not isinstance(workdir, str) or not os.path.isabs(workdir) or not os.path.isdir(workdir):
+                raise ValueError(f"Plugin '{name}' workdir must be an existing absolute directory.")
+
+        spec = PluginSpec(
+            name=name,
+            triggers=tuple(triggers),
+            command=tuple(raw_cmd),
+            requires_totp=requires_totp,
+            timeout_seconds=timeout,
+            workdir=workdir,
+        )
+        specs.append(spec)
+        for trig in triggers:
+            trigger_map[trig] = spec
+
+    return specs, trigger_map
+
+
+def _minimal_plugin_env() -> dict[str, str]:
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", str(Path.home())),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "LC_ALL": os.environ.get("LC_ALL", os.environ.get("LANG", "C.UTF-8")),
+    }
+    if "XDG_RUNTIME_DIR" in os.environ:
+        env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
+    if "DBUS_SESSION_BUS_ADDRESS" in os.environ:
+        env["DBUS_SESSION_BUS_ADDRESS"] = os.environ["DBUS_SESSION_BUS_ADDRESS"]
+    return env
+
+
+def run_plugin_sync(
+    spec: PluginSpec,
+    *,
+    trigger: str,
+    args: str,
+    request_id: str | None = None,
+    admin_approved: bool = False,
+) -> tuple[str, str | None]:
+    """Execute one plugin subprocess with JSON-over-stdin and strict process-group timeout."""
+    envelope = json.dumps(
+        {
+            "plugin": spec.name,
+            "trigger": trigger,
+            "args": args,
+            "request_id": request_id,
+            "admin_approved": admin_approved,
+        }
+    )
+    cwd = spec.workdir or str(Path(spec.command[0]).parent)
+    proc = subprocess.Popen(
+        list(spec.command),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=cwd,
+        env=_minimal_plugin_env(),
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(input=envelope, timeout=spec.timeout_seconds)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+        return "", f"Plugin '{spec.name}' timed out after {spec.timeout_seconds}s."
+
+    raw_out = stdout.strip()
+    if raw_out:
+        try:
+            parsed = json.loads(raw_out)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            if parsed.get("error"):
+                return "", str(parsed["error"]).strip()[:1000]
+            if isinstance(parsed.get("response"), str):
+                if proc.returncode != 0:
+                    return "", parsed["response"].strip()[:1000]
+                return parsed["response"].strip(), None
+
+    if proc.returncode != 0:
+        detail = stderr.strip() or raw_out or f"Plugin '{spec.name}' exited with status {proc.returncode}."
+        return "", detail[:1000]
+    if not raw_out:
+        return "", f"Plugin '{spec.name}' returned no output."
+    return raw_out, None

@@ -1,0 +1,252 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import nostr_sdk as ns
+
+import nostr_bot
+import plugin_runner
+import totp_util
+
+
+ROOT = Path(__file__).resolve().parent
+INBOX_PLUGIN = ROOT / "plugins" / "inbox-note" / "inbox_note.py"
+SERVICE_PLUGIN = ROOT / "plugins" / "service-toggle" / "service_toggle.py"
+
+
+class PluginLoaderTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.root = Path(self.tmpdir.name)
+        self.dummy_bin = self.root / "dummy_plugin.py"
+        self.dummy_bin.write_text("#!/usr/bin/env python3\nprint('ok')\n", encoding="utf-8")
+        self.dummy_bin.chmod(0o755)
+
+    def test_missing_config_returns_empty(self) -> None:
+        specs, triggers = plugin_runner.load_plugins_config(self.root / "missing.json")
+        self.assertEqual(specs, [])
+        self.assertEqual(triggers, {})
+
+    def test_rejects_reserved_trigger(self) -> None:
+        cfg = self.root / "plugins.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "plugins": [
+                        {
+                            "name": "bad",
+                            "triggers": ["status"],
+                            "command": [str(self.dummy_bin)],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError):
+            plugin_runner.load_plugins_config(cfg)
+
+    def test_rejects_non_absolute_executable(self) -> None:
+        cfg = self.root / "plugins.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "plugins": [
+                        {
+                            "name": "bad",
+                            "triggers": ["demo"],
+                            "command": ["relative_script.py"],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError):
+            plugin_runner.load_plugins_config(cfg)
+
+    def test_plugin_subprocess_does_not_receive_bridge_secrets(self) -> None:
+        inspector = self.root / "env_check.py"
+        inspector.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "req = json.loads(sys.stdin.read())\n"
+            "leaked = [k for k in ('NOSTR_BOT_NSEC', 'NOSTR_ADMIN_TOTP_SECRET') if k in os.environ]\n"
+            "print(json.dumps({'response': f'leaked={leaked} args={req[\"args\"]}'}))\n",
+            encoding="utf-8",
+        )
+        inspector.chmod(0o755)
+        spec = plugin_runner.PluginSpec(
+            name="envcheck",
+            triggers=("envcheck",),
+            command=(str(inspector),),
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "NOSTR_BOT_NSEC": "nsec1dummysecret",
+                "NOSTR_ADMIN_TOTP_SECRET": "JBSWY3DPEHPK3PXP",
+            },
+            clear=False,
+        ):
+            resp, err = plugin_runner.run_plugin_sync(spec, trigger="envcheck", args="hi")
+        self.assertIsNone(err)
+        self.assertEqual(resp, "leaked=[] args=hi")
+
+
+class BridgePluginDispatchTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.root = Path(self.tmpdir.name)
+        self.bot_keys = ns.Keys.generate()
+        self.owner_keys = ns.Keys.generate()
+        self.inbox_file = self.root / "inbox.md"
+        self.fake_systemctl = self.root / "systemctl"
+        self.fake_systemctl.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "if 'is-active' in sys.argv:\n"
+            "    print('active')\n"
+            "    raise SystemExit(0)\n"
+            "print('ok')\n",
+            encoding="utf-8",
+        )
+        self.fake_systemctl.chmod(0o755)
+
+        self.plugins_cfg = self.root / "plugins.json"
+        self.plugins_cfg.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "plugins": [
+                        {
+                            "name": "inbox-note",
+                            "triggers": ["note", "/note"],
+                            "command": [str(INBOX_PLUGIN), "--file", str(self.inbox_file)],
+                            "requires_totp": False,
+                            "timeout_seconds": 10,
+                        },
+                        {
+                            "name": "service-toggle",
+                            "triggers": ["svc", "/svc"],
+                            "command": [
+                                str(SERVICE_PLUGIN),
+                                "--allow-service",
+                                "snowflake-proxy.service",
+                                "--systemctl-bin",
+                                str(self.fake_systemctl),
+                            ],
+                            "requires_totp": True,
+                            "timeout_seconds": 10,
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        for p in (
+            patch.object(nostr_bot, "IDEMPOTENCY_DB_FILE", self.root / "idempotency.sqlite3"),
+            patch.object(nostr_bot, "BOT_STATE_FILE", self.root / "state.json"),
+            patch.object(nostr_bot, "PLUGINS_CONFIG_FILE", self.plugins_cfg),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _make_bot(self) -> nostr_bot.NostrAgentBridge:
+        owner_hex = self.owner_keys.public_key().to_hex()
+        return nostr_bot.NostrAgentBridge(
+            keys=self.bot_keys,
+            allowed_pubkeys={owner_hex},
+            relays=["wss://nos.lol"],
+            bot_name="Plugin Test Bot",
+            owner_pubkey=owner_hex,
+        )
+
+    async def test_non_totp_plugin_runs_and_deduplicates_by_request_id(self) -> None:
+        bot = self._make_bot()
+        owner_pk = self.owner_keys.public_key()
+        with (
+            patch.object(bot, "send_reply", new_callable=AsyncMock) as reply_mock,
+            patch.object(bot, "handle_agent_prompt", new_callable=AsyncMock) as agent_mock,
+        ):
+            await bot.handle_command(owner_pk, "note Buy oat milk", "nip17", request_id="nostr-req-1")
+            await bot.handle_command(owner_pk, "note Buy oat milk", "nip17", request_id="nostr-req-1")
+            await bot.handle_command(owner_pk, "note list", "nip17", request_id="nostr-req-2")
+        agent_mock.assert_not_called()
+        self.assertIn("Saved to inbox.md", reply_mock.await_args_list[0].args[1])
+        self.assertIn("duplicate request ignored", reply_mock.await_args_list[1].args[1])
+        self.assertIn("Buy oat milk", reply_mock.await_args_list[2].args[1])
+        self.assertEqual(len(self.inbox_file.read_text(encoding="utf-8").splitlines()), 1)
+
+    async def test_totp_plugin_requires_valid_2fa_before_execution(self) -> None:
+        bot = self._make_bot()
+        owner_pk = self.owner_keys.public_key()
+        secret = totp_util.generate_base32_secret()
+        code = totp_util.totp_at(secret, int(time.time() // nostr_bot.ADMIN_TOTP_PERIOD))
+        with (
+            patch.dict(os.environ, {"NOSTR_ADMIN_TOTP_SECRET": secret}, clear=False),
+            patch.object(bot, "send_reply", new_callable=AsyncMock) as reply_mock,
+            patch.object(bot, "handle_agent_prompt", new_callable=AsyncMock) as agent_mock,
+        ):
+            await bot.handle_command(
+                owner_pk,
+                "svc start snowflake-proxy.service",
+                "nip17",
+                request_id="nostr-svc-1",
+            )
+            self.assertIn("requires 2FA approval", reply_mock.await_args_list[0].args[1])
+            await bot.handle_command(owner_pk, code, "nip17", request_id="nostr-svc-2")
+        agent_mock.assert_not_called()
+        self.assertIn("start succeeded", reply_mock.await_args_list[1].args[1])
+
+    def test_service_toggle_rejects_unallowlisted_service_and_unapproved_start(self) -> None:
+        proc1 = subprocess.run(
+            [
+                sys.executable,
+                str(SERVICE_PLUGIN),
+                "--allow-service",
+                "snowflake-proxy.service",
+                "--systemctl-bin",
+                str(self.fake_systemctl),
+            ],
+            input=json.dumps({"trigger": "svc", "args": "start sshd.service", "admin_approved": True}),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertIn("not allowlisted", json.loads(proc1.stdout)["error"])
+
+        proc2 = subprocess.run(
+            [
+                sys.executable,
+                str(SERVICE_PLUGIN),
+                "--allow-service",
+                "snowflake-proxy.service",
+                "--systemctl-bin",
+                str(self.fake_systemctl),
+            ],
+            input=json.dumps({"trigger": "svc", "args": "start snowflake-proxy.service", "admin_approved": False}),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertIn("requires TOTP approval", json.loads(proc2.stdout)["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

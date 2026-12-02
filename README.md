@@ -81,6 +81,7 @@ Most remote interfaces for local CLI AI agents force an awkward trade-off:
 - generic JSON-over-stdin command backend
 - compatibility backend for `agy`
 - optional one-task TOTP admin approval
+- optional opt-in subprocess plugins (`plugins.json`, with optional TOTP gating)
 
 All commands are currently owner-only. Extra allowlist keys are accepted at the
 transport boundary but cannot execute bridge commands.
@@ -297,6 +298,24 @@ granting unrestricted shell access, for example:
 
 Keep the bridge running as an unprivileged user (no passwordless `sudo`) and
 never reuse a privileged wrapper as `AGENT_COMMAND`.
+
+## Plugins
+
+The bridge supports **strict opt-in subprocess plugins** configured in
+`~/.config/nostr-agent-bridge/plugins.json`. Plugins use the same
+JSON-over-stdin protocol as the generic backend, run without a shell or access
+to Nostr/TOTP secrets, and can optionally require a 6-digit TOTP code
+(`"requires_totp": true`).
+
+Bundled reference plugins live under [`plugins/`](plugins/):
+
+- [`plugins/inbox-note/`](plugins/inbox-note/) — idempotent Markdown inbox
+  capture with `request_id` deduplication;
+- [`plugins/service-toggle/`](plugins/service-toggle/) — TOTP-gated,
+  allowlisted `systemctl --user` service controller.
+
+See [`plugins/README.md`](plugins/README.md) for the protocol, security model,
+and example `plugins.json`.
 
 ## Ideas, not core features
 

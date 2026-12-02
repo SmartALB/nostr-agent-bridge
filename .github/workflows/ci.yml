@@ -20,7 +20,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - run: python -m pip install -r requirements.txt
-      - run: python -m py_compile *.py examples/*.py
+      - run: python -m py_compile *.py examples/*.py plugins/*/*.py
       - run: python -m unittest -v
       - name: Installer smoke test
         run: |
@@ -33,10 +33,13 @@ jobs:
           NAB_SKIP_VENV=1 \
           ./install.sh
           test -f "$root/data/nostr-agent-bridge/nostr_bot.py"
+          test -f "$root/data/nostr-agent-bridge/plugin_runner.py"
           test -x "$root/data/nostr-agent-bridge/init_bridge.py"
           test -x "$root/data/nostr-agent-bridge/examples/echo_backend.py"
           test -x "$root/data/nostr-agent-bridge/examples/claude_backend.py"
           test -x "$root/data/nostr-agent-bridge/examples/claude_admin_readonly_backend.py"
+          test -x "$root/data/nostr-agent-bridge/plugins/inbox-note/inbox_note.py"
+          test -x "$root/data/nostr-agent-bridge/plugins/service-toggle/service_toggle.py"
           test -f "$root/config/nostr-agent-bridge/env"
           test "$(stat -c %a "$root/config/nostr-agent-bridge/env")" = 600
           unit="$root/config/systemd/user/nostr-agent-bridge.service"
