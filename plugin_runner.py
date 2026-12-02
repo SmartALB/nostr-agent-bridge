@@ -156,23 +156,9 @@ def _parse_single_plugin(
     )
 
 
-def load_plugins_config_resilient(
-    path: Path,
+def _load_entries_resilient(
+    entries: list[Any],
 ) -> tuple[list[PluginSpec], dict[str, PluginSpec], list[str]]:
-    """Load plugins.json without crashing the core if individual plugin entries are invalid."""
-    if not path.exists():
-        return [], {}, []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return [], {}, [f"Could not read plugins config {path}: {exc}"]
-
-    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
-        return [], {}, ["plugins.json must be a JSON object with schema_version=1."]
-    entries = raw.get("plugins")
-    if not isinstance(entries, list):
-        return [], {}, ["plugins.json 'plugins' must be a list."]
-
     specs: list[PluginSpec] = []
     trigger_map: dict[str, PluginSpec] = {}
     seen_names: set[str] = set()
@@ -197,6 +183,26 @@ def load_plugins_config_resilient(
             trigger_map[trig] = spec
 
     return specs, trigger_map, warnings
+
+
+def load_plugins_config_resilient(
+    path: Path,
+) -> tuple[list[PluginSpec], dict[str, PluginSpec], list[str]]:
+    """Load plugins.json without crashing the core if individual plugin entries are invalid."""
+    if not path.exists():
+        return [], {}, []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [], {}, [f"Could not read plugins config {path}: {exc}"]
+
+    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
+        return [], {}, ["plugins.json must be a JSON object with schema_version=1."]
+    entries = raw.get("plugins")
+    if not isinstance(entries, list):
+        return [], {}, ["plugins.json 'plugins' must be a list."]
+
+    return _load_entries_resilient(entries)
 
 
 def load_plugins_config(path: Path) -> tuple[list[PluginSpec], dict[str, PluginSpec]]:
@@ -437,11 +443,18 @@ def enable_installed_plugin(
         state_dir=state_dir,
     )
     raw = _read_raw_plugins_json(config_path)
-    plugins_list = [p for p in raw["plugins"] if not (isinstance(p, dict) and p.get("name") == name)]
-    plugins_list.append(entry)
-    new_payload = {"schema_version": 1, "plugins": plugins_list}
+    other_entries = [p for p in raw["plugins"] if not (isinstance(p, dict) and p.get("name") == name)]
+    existing_specs, existing_triggers, _warnings = _load_entries_resilient(other_entries)
+    _parse_single_plugin(
+        entry,
+        len(other_entries),
+        seen_names={spec.name for spec in existing_specs},
+        trigger_map=dict(existing_triggers),
+    )
+    new_payload = {"schema_version": 1, "plugins": other_entries + [entry]}
     _write_plugins_json(config_path, new_payload)
-    return load_plugins_config(config_path)
+    specs, trigger_map, _warnings = load_plugins_config_resilient(config_path)
+    return specs, trigger_map
 
 
 def disable_plugin(
@@ -455,4 +468,5 @@ def disable_plugin(
     if len(plugins_list) == before:
         raise ValueError(f"Plugin '{name}' is not currently enabled.")
     _write_plugins_json(config_path, {"schema_version": 1, "plugins": plugins_list})
-    return load_plugins_config(config_path)
+    specs, trigger_map, _warnings = load_plugins_config_resilient(config_path)
+    return specs, trigger_map

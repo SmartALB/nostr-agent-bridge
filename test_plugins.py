@@ -433,6 +433,125 @@ class CompatibilityContractTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("broken-wol", warnings[0])
 
+    def _make_manifest_plugin(
+        self,
+        base_dir: Path,
+        name: str,
+        triggers: list[str],
+        exe_name: str = "run.py",
+    ) -> Path:
+        pdir = base_dir / name
+        pdir.mkdir(parents=True, exist_ok=True)
+        exe = pdir / exe_name
+        exe.write_text("#!/usr/bin/env python3\nprint('ok')\n", encoding="utf-8")
+        exe.chmod(0o755)
+        (pdir / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "name": name,
+                    "description": f"Test plugin {name}",
+                    "executable": exe_name,
+                    "triggers": triggers,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return exe
+
+    def test_discover_rejects_symlink_escape(self) -> None:
+        outside_exe = self.root / "outside.py"
+        outside_exe.write_text("#!/usr/bin/env python3\nprint('escape')\n", encoding="utf-8")
+        outside_exe.chmod(0o755)
+
+        pdir = self.root / "user-plugins" / "escape"
+        pdir.mkdir(parents=True)
+        (pdir / "link.py").symlink_to(outside_exe)
+        (pdir / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "name": "escape",
+                    "executable": "link.py",
+                    "triggers": ["esc"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        catalog = plugin_runner.discover_installed_plugins(self.root / "user-plugins")
+        self.assertNotIn("escape", catalog)
+
+    def test_enable_validates_trigger_collision_and_reserved_trigger_before_writing(self) -> None:
+        pdir = self.root / "user-plugins"
+        self._make_manifest_plugin(pdir, "alpha", ["ping"])
+        self._make_manifest_plugin(pdir, "beta", ["ping"])
+        self._make_manifest_plugin(pdir, "reserved-bad", ["status"])
+
+        cfg = self.root / "plugins.json"
+        plugin_runner.enable_installed_plugin(
+            "alpha",
+            "",
+            plugins_dir=pdir,
+            config_path=cfg,
+            state_dir=self.root,
+        )
+        before_bytes = cfg.read_text(encoding="utf-8")
+
+        with self.assertRaises(ValueError):
+            plugin_runner.enable_installed_plugin(
+                "beta",
+                "",
+                plugins_dir=pdir,
+                config_path=cfg,
+                state_dir=self.root,
+            )
+        self.assertEqual(cfg.read_text(encoding="utf-8"), before_bytes)
+
+        with self.assertRaises(ValueError):
+            plugin_runner.enable_installed_plugin(
+                "reserved-bad",
+                "",
+                plugins_dir=pdir,
+                config_path=cfg,
+                state_dir=self.root,
+            )
+        self.assertEqual(cfg.read_text(encoding="utf-8"), before_bytes)
+
+    def test_enable_and_disable_succeed_despite_unrelated_stale_plugin_entry(self) -> None:
+        pdir = self.root / "user-plugins"
+        self._make_manifest_plugin(pdir, "alpha", ["alpha"])
+
+        cfg = self.root / "plugins.json"
+        cfg.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "plugins": [
+                        {
+                            "name": "stale-broken",
+                            "triggers": ["stale"],
+                            "command": ["/nonexistent/path/stale.py"],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        specs, triggers = plugin_runner.enable_installed_plugin(
+            "alpha",
+            "",
+            plugins_dir=pdir,
+            config_path=cfg,
+            state_dir=self.root,
+        )
+        self.assertEqual([s.name for s in specs], ["alpha"])
+        self.assertIn("alpha", triggers)
+
+        specs, triggers = plugin_runner.disable_plugin("alpha", config_path=cfg)
+        self.assertEqual(specs, [])
+        self.assertEqual(triggers, {})
+
 
 if __name__ == "__main__":
     unittest.main()
