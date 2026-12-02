@@ -347,6 +347,13 @@ python -m venv .venv
 Never commit an `nsec`, TOTP secret, state file, database, agent credentials,
 or deployment-specific identifiers.
 
+## Support & Zaps
+
+If you find this project useful, sats and Nostr zaps are always appreciated:
+
+- **Lightning / BIP-353:** `₿kiwiappeal50@phoenixwallet.me`
+- **Nostr:** [`npub1lg7fsn24xm47yx7yr7xl2wgwjw2wcn06daxtverq068dtgwkd98sf6ge63`](https://njump.me/npub1lg7fsn24xm47yx7yr7xl2wgwjw2wcn06daxtverq068dtgwkd98sf6ge63)
+
 ## License
 
 GNU Affero General Public License v3.0 only. See [LICENSE](LICENSE).
