@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "phone": {
+      "display_name": "My Phone",
+      "fingerprint": "REPLACE_WITH_64_HEX_CHARACTERS",
+      "lan_ips": ["192.0.2.10"],
+      "tailscale_hostname": "my-phone"
+    }
+  }
+}

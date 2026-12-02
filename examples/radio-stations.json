@@ -1,0 +1,10 @@
+{
+  "stations": {
+    "example-news": {
+      "name": "Example News",
+      "category": "Example",
+      "url": "https://radio.example.invalid/live.mp3",
+      "aliases": ["example news", "news"]
+    }
+  }
+}

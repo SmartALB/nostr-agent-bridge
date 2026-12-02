@@ -1,0 +1,39 @@
+# Security
+
+## Reporting
+
+Do not open a public issue containing keys, direct messages, relay logs, device
+identifiers, IP addresses, or database contents. Until a private reporting
+address is published, open a minimal issue asking for a private contact channel.
+
+## Deployment assumptions
+
+- Use a dedicated Nostr key for the bridge.
+- Keep `~/.config/nostr-agent-bridge/env` mode `0600`.
+- Allowlist explicit sender public keys.
+- Use one explicitly configured owner key. All commands and approvals are
+  owner-only in the alpha release.
+- Prefer NIP-17-only mode unless legacy compatibility is required.
+- Run the safe agent profile without sudo.
+- Treat the admin flow as approval for one stored task, not as a timed general
+  admin session.
+- Leave admin mode disabled unless a separate restricted admin command/settings
+  profile exists. Startup fails closed when this requirement is not met.
+- Leave message-content logging disabled. Normal logs contain metadata, lengths,
+  request IDs, and result classifications rather than decrypted content.
+- Keep system and user services patched and monitor their logs.
+
+NIP-17 hides message content from relays and reduces exposed metadata, but it
+does not hide all network metadata. Relays and network observers can still
+learn timing, traffic patterns, relay usage, and connection addresses.
+
+Pending admin tasks and backend conversation IDs are stored locally in the
+private state directory. Media actions retain destination IDs, search terms,
+and results in their SQLite ledger. Operators must apply an appropriate backup
+and retention policy to that directory.
+
+## Out of scope
+
+The bridge cannot protect a host that is already compromised, a leaked Nostr
+secret key, a compromised owner device, or a maliciously configured agent
+backend. Optional helper programs add their own trust and network boundaries.

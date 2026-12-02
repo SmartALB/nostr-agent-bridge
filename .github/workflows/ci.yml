@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m py_compile *.py libexec/*.py
+      - run: python -m unittest -v
+      - name: Installer smoke test
+        run: |
+          root="$(mktemp -d)"
+          HOME="$root/home" \
+          XDG_DATA_HOME="$root/data" \
+          XDG_CONFIG_HOME="$root/config" \
+          XDG_STATE_HOME="$root/state" \
+          NAB_SKIP_SYSTEMD=1 \
+          NAB_SKIP_VENV=1 \
+          ./install.sh
+          test -f "$root/data/nostr-agent-bridge/nostr_bot.py"
+          test -f "$root/config/nostr-agent-bridge/env"
+          test "$(stat -c %a "$root/config/nostr-agent-bridge/env")" = 600
+          unit="$root/config/systemd/user/nostr-agent-bridge.service"
+          grep -Fq "$root/data/nostr-agent-bridge/.venv/bin/python" "$unit"
+          grep -Fq "$root/config/nostr-agent-bridge/env" "$unit"
+          grep -Fq "XDG_STATE_HOME=$root/state" "$unit"
+          mkdir -p "$root/data/nostr-agent-bridge/.venv/bin"
+          printf '#!/bin/sh\nexit 0\n' > "$root/data/nostr-agent-bridge/.venv/bin/python"
+          chmod +x "$root/data/nostr-agent-bridge/.venv/bin/python"
+          systemd-analyze verify --user "$unit"
+      - name: Reject common secret material
+        run: |
+          if grep -RIE --exclude-dir=.git --exclude='*.example' \
+            '(nsec1[0-9a-z]{20,}|BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY|NOSTR_BOT_NSEC=[A-Za-z0-9]{16,}|NOSTR_ADMIN_TOTP_SECRET=[A-Za-z0-9]{16,})' .; then
+            echo "Potential secret material found" >&2
+            exit 1
+          fi

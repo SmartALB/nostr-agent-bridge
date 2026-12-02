@@ -1,0 +1,33 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Secrets and machine-specific configuration
+nostr_bot.env
+nostr_bot.env.*
+!nostr_bot.env.example
+agy_safe_settings.json
+agy_admin_settings.json
+localsend_devices.json
+
+# Runtime state
+nostr_state.json
+state.json
+schedules.json
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.log
+
+# Local backups and editor files
+*.bak
+*.bak.*
+*~
+.idea/
+.vscode/

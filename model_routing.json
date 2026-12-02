@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "models": {
+    "fast": {"id": "example-fast", "label": "Fast"},
+    "low": {"id": "example-fast", "label": "Fast"},
+    "medium": {"id": "example-balanced", "label": "Balanced"},
+    "high": {"id": "example-deep", "label": "Deep"},
+    "fallback_a": {"id": "example-fallback-a", "label": "Fallback A"},
+    "fallback_b": {"id": "example-fallback-b", "label": "Fallback B"},
+    "default": {"id": null, "label": "Backend default"}
+  },
+  "routes": {
+    "simple": "fast",
+    "technical": "medium",
+    "admin": "medium",
+    "deep": "high"
+  },
+  "sticky_seconds": 600,
+  "followup_max_chars": 40,
+  "quota_cooldown_seconds": 3600,
+  "transient_cooldown_seconds": 180,
+  "retry_policy": {
+    "quota_fallback": true,
+    "transient_fallback": false,
+    "conversation_retry": true
+  },
+  "fallback_chains": {
+    "low": ["fallback_a", "fallback_b"],
+    "medium": ["fallback_a", "fallback_b"],
+    "high": ["fallback_b", "fallback_a"],
+    "fast": ["fallback_a", "medium", "fallback_b"],
+    "fallback_a": ["medium", "fallback_b"],
+    "fallback_b": ["high", "fallback_a"],
+    "default": ["fallback_a", "medium", "fallback_b"]
+  },
+  "raw_model_fallback": ["fallback_a", "medium", "fallback_b"]
+}
