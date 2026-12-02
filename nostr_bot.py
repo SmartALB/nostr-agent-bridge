@@ -2340,12 +2340,27 @@ class NostrAgentBridge:
             log_content(cleaned),
         )
 
-        if first in ("plugins", "/plugins"):
+        if first in ("plugin", "/plugin", "plugins", "/plugins"):
             sub_rest = cleaned.split(None, 1)[1].strip() if len(parts) > 1 else ""
             sub_parts = sub_rest.split(None, 2) if sub_rest else []
             sub_cmd = sub_parts[0].casefold() if sub_parts else ""
             active_plugins = getattr(self, "plugins", [])
             active_names = {spec.name for spec in active_plugins}
+
+            if sub_cmd in ("help", "hilfe", "?"):
+                await self.send_reply(
+                    sender,
+                    (
+                        "🔌 Plugin commands:\n"
+                        "• plugins — list enabled plugins and triggers\n"
+                        "• plugins available — list pre-installed plugins\n"
+                        "• plugins enable <name> [arg] — enable a plugin live (requires 2FA)\n"
+                        "• plugins disable <name> — disable a plugin live (requires 2FA)\n"
+                        "• plugins help — show this help"
+                    ),
+                    protocol,
+                )
+                return
 
             if not sub_cmd:
                 if not active_plugins:

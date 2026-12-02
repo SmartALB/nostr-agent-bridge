@@ -267,6 +267,9 @@ class BridgePluginDispatchTests(unittest.IsolatedAsyncioTestCase):
                 await bot.handle_command(owner_pk, "plugins available", "nip17", request_id="r0")
                 self.assertIn("inbox-note [available]", reply_mock.await_args_list[-1].args[1])
 
+                await bot.handle_command(owner_pk, "plugin help", "nip17", request_id="r0b")
+                self.assertIn("Plugin commands:", reply_mock.await_args_list[-1].args[1])
+
                 await bot.handle_command(owner_pk, "plugins enable inbox-note", "nip17", request_id="r1")
                 self.assertIn("Confirm plugin change with 2FA", reply_mock.await_args_list[-1].args[1])
 
