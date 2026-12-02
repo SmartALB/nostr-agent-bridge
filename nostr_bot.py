@@ -200,7 +200,7 @@ def load_routing_config(path: Path = ROUTING_CONFIG_FILE) -> dict[str, Any]:
     """Load and strictly validate the editable model-routing configuration."""
     raw = DEFAULT_ROUTING_CONFIG if not path.exists() else json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict) or raw.get("schema_version") != 1:
-        raise ValueError("model_routing.json: schema_version muss 1 sein")
+        raise ValueError("model_routing.json: schema_version must be 1")
     expected_top_keys = {
         "schema_version",
         "models",
@@ -214,11 +214,11 @@ def load_routing_config(path: Path = ROUTING_CONFIG_FILE) -> dict[str, Any]:
         "raw_model_fallback",
     }
     if set(raw) != expected_top_keys:
-        raise ValueError("model_routing.json: unbekannte oder fehlende Top-Level-Schlüssel")
+        raise ValueError("model_routing.json: unknown or missing top-level keys")
 
     models = raw.get("models")
     if not isinstance(models, dict) or not models:
-        raise ValueError("model_routing.json: models fehlt")
+        raise ValueError("model_routing.json: models is missing")
     model_presets: dict[str, tuple[str | None, str]] = {}
     for name, item in models.items():
         if (
@@ -227,32 +227,32 @@ def load_routing_config(path: Path = ROUTING_CONFIG_FILE) -> dict[str, Any]:
             or not isinstance(item, dict)
             or set(item) != {"id", "label"}
         ):
-            raise ValueError(f"model_routing.json: ungültiges Modell-Preset {name!r}")
+            raise ValueError(f"model_routing.json: invalid model preset {name!r}")
         model_id = item.get("id")
         label = item.get("label")
         if model_id is not None and (
             not isinstance(model_id, str)
             or re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,60}", model_id) is None
         ):
-            raise ValueError(f"model_routing.json: ungültige Modell-ID für {name!r}")
+            raise ValueError(f"model_routing.json: invalid model ID for {name!r}")
         if not isinstance(label, str) or not label.strip() or len(label) > 80:
-            raise ValueError(f"model_routing.json: ungültiges Modell-Label für {name!r}")
+            raise ValueError(f"model_routing.json: invalid model label for {name!r}")
         model_presets[name] = (model_id, label.strip())
 
     routes = raw.get("routes")
     route_categories = {"simple", "technical", "admin", "deep"}
     if not isinstance(routes, dict) or set(routes) != route_categories:
-        raise ValueError("model_routing.json: routes fehlt")
+        raise ValueError("model_routing.json: routes is missing")
     for category in route_categories:
         preset = routes.get(category)
         if preset not in model_presets:
-            raise ValueError(f"model_routing.json: ungültiges Preset für {category}: {preset!r}")
+            raise ValueError(f"model_routing.json: invalid preset for {category}: {preset!r}")
 
     def bounded_int(key: str, minimum: int, maximum: int) -> int:
         value = raw.get(key)
         if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
             raise ValueError(
-                f"model_routing.json: {key} muss zwischen {minimum} und {maximum} liegen"
+                f"model_routing.json: {key} must be between {minimum} and {maximum}"
             )
         return value
 
@@ -264,25 +264,25 @@ def load_routing_config(path: Path = ROUTING_CONFIG_FILE) -> dict[str, Any]:
     retry_policy = raw.get("retry_policy")
     retry_keys = {"quota_fallback", "transient_fallback", "conversation_retry"}
     if not isinstance(retry_policy, dict) or set(retry_policy) != retry_keys:
-        raise ValueError("model_routing.json: retry_policy fehlt")
+        raise ValueError("model_routing.json: retry_policy is missing")
     for key in retry_keys:
         if not isinstance(retry_policy.get(key), bool):
-            raise ValueError(f"model_routing.json: retry_policy.{key} muss boolean sein")
+            raise ValueError(f"model_routing.json: retry_policy.{key} must be boolean")
     if retry_policy["transient_fallback"]:
         raise ValueError(
-            "model_routing.json: transient_fallback muss aus Sicherheitsgründen false bleiben"
+            "model_routing.json: transient_fallback must remain false for safety"
         )
 
     chains = raw.get("fallback_chains")
     if not isinstance(chains, dict) or set(chains) != set(model_presets):
-        raise ValueError("model_routing.json: fallback_chains fehlt")
+        raise ValueError("model_routing.json: fallback_chains is missing")
     for preset, chain in chains.items():
         if preset not in model_presets or not isinstance(chain, list) or not chain:
-            raise ValueError(f"model_routing.json: ungültige Fallback-Kette {preset!r}")
+            raise ValueError(f"model_routing.json: invalid fallback chain {preset!r}")
         if any(item not in model_presets for item in chain):
-            raise ValueError(f"model_routing.json: ungültiges Fallback-Preset in {preset!r}")
+            raise ValueError(f"model_routing.json: invalid fallback preset in {preset!r}")
         if len(chain) != len(set(chain)):
-            raise ValueError(f"model_routing.json: doppelte Fallbacks in {preset!r}")
+            raise ValueError(f"model_routing.json: duplicate fallbacks in {preset!r}")
 
     raw_fallback = raw.get("raw_model_fallback")
     if (
@@ -291,7 +291,7 @@ def load_routing_config(path: Path = ROUTING_CONFIG_FILE) -> dict[str, Any]:
         or any(item not in model_presets for item in raw_fallback)
         or len(raw_fallback) != len(set(raw_fallback))
     ):
-        raise ValueError("model_routing.json: raw_model_fallback ist ungültig")
+        raise ValueError("model_routing.json: raw_model_fallback is invalid")
     return raw
 
 
@@ -379,7 +379,7 @@ WRITING_PROMPT_RE = re.compile(
     re.I,
 )
 
-# Fallback-Ketten aus validierter Konfiguration.
+# Fallback chains from validated configuration.
 FALLBACK_CHAINS: dict[str, list[str]] = {
     str(preset): [str(item) for item in chain]
     for preset, chain in ROUTING_CONFIG["fallback_chains"].items()
@@ -466,7 +466,7 @@ def select_preset_with_reason(
     if WRITING_PROMPT_RE.search(text):
         return AUTO_DEFAULT_PRESET, "writing"
 
-    # Kurze Nachfrage ("ja", "mach das") im laufenden Gespräch -> Modell beibehalten
+    # Keep the model for a short follow-up in an active conversation.
     now = time.time() if now is None else now
     if (
         last_auto_preset
@@ -507,7 +507,7 @@ def select_model(
     configured_mode: str = "auto",
     override_preset: str | None = None,
 ) -> tuple[str | None, str]:
-    """Return `(agy_model_id_or_None, short_human_label)` for this turn (ohne Sticky-Logik)."""
+    """Return `(agy_model_id_or_None, short_human_label)` without sticky routing."""
     return preset_to_model(
         select_preset(
             prompt,
@@ -577,9 +577,9 @@ def format_model_status(configured_mode: str) -> str:
     mode = (configured_mode or "auto").strip().lower()
     if mode == "auto":
         active_desc = (
-            f"auto (Einfach: {AUTO_FAST_MODEL[1]} · Technik: {AUTO_STRONG_MODEL[1]} · "
+            f"auto (Simple: {AUTO_FAST_MODEL[1]} · Technical: {AUTO_STRONG_MODEL[1]} · "
             f"Admin: {MODEL_PRESETS[AUTO_ADMIN_PRESET][1]} · "
-            f"Planung/Sicherheit: {AUTO_DEEP_MODEL[1]})"
+            f"Planning/security: {AUTO_DEEP_MODEL[1]})"
         )
     elif mode in MODEL_PRESETS:
         active_desc = f"{mode} ({MODEL_PRESETS[mode][1]})"
@@ -596,15 +596,15 @@ def format_model_status(configured_mode: str) -> str:
     cooldown_txt = ""
     if exhausted:
         lines = [
-            f"• {k} bis {datetime.fromtimestamp(float(v)).strftime('%H:%M')}" for k, v in exhausted.items()
+            f"• {k} until {datetime.fromtimestamp(float(v)).strftime('%H:%M')}" for k, v in exhausted.items()
         ]
-        cooldown_txt += "\n\n⚠️ Kontingent erschöpft (wird übersprungen):\n" + "\n".join(lines)
+        cooldown_txt += "\n\n⚠️ Quota exhausted (skipped):\n" + "\n".join(lines)
     if transient:
         lines = [
-            f"• {k} bis {datetime.fromtimestamp(float(v)).strftime('%H:%M:%S')}"
+            f"• {k} until {datetime.fromtimestamp(float(v)).strftime('%H:%M:%S')}"
             for k, v in transient.items()
         ]
-        cooldown_txt += "\n\n⚠️ Temporär gestört (wird übersprungen):\n" + "\n".join(lines)
+        cooldown_txt += "\n\n⚠️ Temporarily unavailable (skipped):\n" + "\n".join(lines)
     chain_lines = []
     for preset in MODEL_PRESETS:
         labels = [preset_to_model(item)[1] for item in fallback_candidates(preset)]
@@ -613,20 +613,20 @@ def format_model_status(configured_mode: str) -> str:
         f"• model {name} – {label}" for name, (_, label) in MODEL_PRESETS.items()
     ]
     return (
-        f"🧠 Aktueller Modell-Modus: {active_desc}\n\n"
-        "Umschalten:\n"
-        f"• model auto – dynamisch (einfach {AUTO_FAST_MODEL[1]}, "
-        f"Technik {AUTO_STRONG_MODEL[1]}, Admin {MODEL_PRESETS[AUTO_ADMIN_PRESET][1]}, "
-        f"Planung/Sicherheit {AUTO_DEEP_MODEL[1]}; kurze Nachfragen behalten das Modell)\n"
+        f"🧠 Current model mode: {active_desc}\n\n"
+        "Switch mode:\n"
+        f"• model auto – dynamic (simple {AUTO_FAST_MODEL[1]}, "
+        f"technical {AUTO_STRONG_MODEL[1]}, Admin {MODEL_PRESETS[AUTO_ADMIN_PRESET][1]}, "
+        f"planning/security {AUTO_DEEP_MODEL[1]}; short follow-ups keep the model)\n"
         + "\n".join(preset_lines)
         + "\n\n"
-        "Modellketten:\n"
+        "Model chains:\n"
         + "\n".join(chain_lines)
         + "\n\n"
-        f"Automatischer Fallback: Quota={'an' if RETRY_POLICY['quota_fallback'] else 'aus'} · "
-        f"Timeout/Verbindung={'an' if RETRY_POLICY['transient_fallback'] else 'aus (at-most-once)'}\n"
-        f"Einmalig pro Nachricht: #{' / #'.join(MODEL_PRESETS)} voranstellen.\n"
-        f"Routingdatei: {ROUTING_CONFIG_FILE}"
+        f"Automatic fallback: quota={'on' if RETRY_POLICY['quota_fallback'] else 'off'} · "
+        f"timeout/connection={'on' if RETRY_POLICY['transient_fallback'] else 'off (at-most-once)'}\n"
+        f"One message only: prefix with #{' / #'.join(MODEL_PRESETS)}.\n"
+        f"Routing file: {ROUTING_CONFIG_FILE}"
         + cooldown_txt
     )
 
@@ -778,7 +778,7 @@ def parse_relays(raw: str) -> list[str]:
 def chunk_text(text: str, limit: int = MAX_DM_CHUNK) -> list[str]:
     text = text.strip()
     if len(text) <= limit:
-        return [text] if text else ["(Leere Antwort)"]
+        return [text] if text else ["(Empty response)"]
     chunks: list[str] = []
     remaining = text
     while len(remaining) > limit:
@@ -826,7 +826,7 @@ def command_backend_prompt(prompt: str, admin_mode: bool, request_id: str | None
     if configured:
         context = Path(configured).read_text(encoding="utf-8").strip()
         if not context or len(context) > 32_000:
-            raise ValueError(f"{env_name} ist leer oder zu groß.")
+            raise ValueError(f"{env_name} is empty or too large.")
     else:
         context = default_context
     guard = (
@@ -847,25 +847,25 @@ def run_agy_sync(
 ) -> tuple[str, str | None, str | None]:
     """Run `agy -p` in safe sandbox mode or scoped single-turn admin mode."""
     if not os.path.exists(AGY_BIN):
-        return "", conversation_id, f"agy nicht gefunden unter {AGY_BIN}"
+        return "", conversation_id, f"agy not found at {AGY_BIN}"
     if admin_mode:
         if not ADMIN_ENABLED:
-            return "", conversation_id, "Admin-Modus ist deaktiviert."
+            return "", conversation_id, "Admin mode is disabled."
         if not AGY_ADMIN_SETTINGS.is_file():
             return (
                 "",
                 conversation_id,
-                f"Admin-Modus verweigert: Sicherheitsprofil fehlt ({AGY_ADMIN_SETTINGS}).",
+                f"Admin mode denied: security profile is missing ({AGY_ADMIN_SETTINGS}).",
             )
 
     request_guard = ""
     if request_id:
         request_guard = (
-            f"[Request-ID: {request_id}. Dieser Auftrag wird at-most-once behandelt. "
-            "Bei jedem schreibenden Werkzeug ist idempotency_key Pflicht: Verwende für den ersten "
-            "Aufruf eines Tools exakt diese Request-ID. Falls dasselbe Tool innerhalb dieses Auftrags "
-            "mehrere eigenständige Aktionen ausführen muss, verwende deterministisch die Suffixe ':2', "
-            "':3' usw. Wiederhole dieselbe Aktion stets mit demselben Schlüssel und denselben Argumenten.]\n\n"
+            f"[Request-ID: {request_id}. This task is handled at most once. "
+            "Every mutating tool call must use an idempotency_key: use this exact request ID for the "
+            "first tool call. If the same tool must perform multiple independent actions in this task, "
+            "use deterministic suffixes ':2', ':3', and so on. Always retry the same action with the "
+            "same key and arguments.]\n\n"
         )
     default_safe_context = (
         "This is a direct message from the configured owner. Reply briefly and clearly. "
@@ -890,9 +890,9 @@ def run_agy_sync(
         try:
             value = path.read_text(encoding="utf-8").strip()
         except OSError as exc:
-            raise RuntimeError(f"Policy-Datei nicht lesbar ({path}): {exc}") from exc
+            raise RuntimeError(f"Policy file is not readable ({path}): {exc}") from exc
         if not value or len(value) > 32_000:
-            raise RuntimeError(f"Policy-Datei ist leer oder zu groß ({path}).")
+            raise RuntimeError(f"Policy file is empty or too large ({path}).")
         return value
 
     try:
@@ -949,9 +949,9 @@ def run_agy_sync(
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return "", conversation_id, f"Zeitüberschreitung nach {AGY_TIMEOUT_SECONDS}s."
+        return "", conversation_id, f"Timed out after {AGY_TIMEOUT_SECONDS}s."
     except OSError as exc:
-        return "", conversation_id, f"Startfehler: {exc}"
+        return "", conversation_id, f"Failed to start: {exc}"
 
     raw_out = (proc.stdout or "").strip()
     raw_err = (proc.stderr or "").strip()
@@ -979,7 +979,7 @@ def run_agy_sync(
     if proc.returncode == 0 and raw_out:
         return raw_out, conversation_id, None
 
-    err_msg = (raw_err or raw_out or f"Exit-Code {proc.returncode}")[-400:]
+    err_msg = (raw_err or raw_out or f"Exit code {proc.returncode}")[-400:]
     return "", conversation_id, err_msg
 
 
@@ -999,25 +999,25 @@ def run_command_backend_sync(
     command_text = AGENT_ADMIN_COMMAND if admin_mode else AGENT_COMMAND
     setting = "AGENT_ADMIN_COMMAND" if admin_mode else "AGENT_COMMAND"
     if not command_text:
-        return "", conversation_id, f"{setting} ist nicht konfiguriert."
+        return "", conversation_id, f"{setting} is not configured."
     try:
         args = shlex.split(command_text)
     except ValueError as exc:
-        return "", conversation_id, f"Ungültige Agent-Command-Konfiguration: {exc}"
+        return "", conversation_id, f"Invalid agent command configuration: {exc}"
     if not args:
-        return "", conversation_id, "Agent-Command ist leer."
+        return "", conversation_id, "Agent command is empty."
     executable = args[0]
     if os.path.sep in executable:
         available = os.path.isfile(executable) and os.access(executable, os.X_OK)
     else:
         available = shutil.which(executable) is not None
     if not available:
-        return "", conversation_id, f"Agent-Command nicht ausführbar: {executable}"
+        return "", conversation_id, f"Agent command is not executable: {executable}"
 
     try:
         framed_prompt = command_backend_prompt(prompt, admin_mode, request_id)
     except (OSError, ValueError) as exc:
-        return "", conversation_id, f"Agent-Policy konnte nicht geladen werden: {exc}"
+        return "", conversation_id, f"Agent policy could not be loaded: {exc}"
     envelope = {
         "prompt": framed_prompt,
         "conversation_id": conversation_id,
@@ -1043,31 +1043,31 @@ def run_command_backend_sync(
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return "", conversation_id, f"Zeitüberschreitung nach {AGENT_TIMEOUT_SECONDS}s."
+        return "", conversation_id, f"Timed out after {AGENT_TIMEOUT_SECONDS}s."
     except OSError as exc:
-        return "", conversation_id, f"Startfehler: {exc}"
+        return "", conversation_id, f"Failed to start: {exc}"
 
     stdout = (proc.stdout or "").strip()
     stderr = (proc.stderr or "").strip()
     if proc.returncode != 0:
-        return "", conversation_id, (stderr or stdout or f"Exit-Code {proc.returncode}")[:1000]
+        return "", conversation_id, (stderr or stdout or f"Exit code {proc.returncode}")[:1000]
     if not stdout:
-        return "", conversation_id, "Agent-Command lieferte keine Antwort."
+        return "", conversation_id, "Agent command returned no response."
     try:
         payload = json.loads(stdout)
     except json.JSONDecodeError:
         return stdout, conversation_id, None
     if not isinstance(payload, dict):
-        return "", conversation_id, "Agent-Command lieferte ungültiges JSON."
+        return "", conversation_id, "Agent command returned invalid JSON."
     error = payload.get("error")
     if error:
         return "", conversation_id, str(error)[:1000]
     response = payload.get("response")
     if not isinstance(response, str) or not response.strip():
-        return "", conversation_id, "Agent-Command-JSON enthält keine Antwort."
+        return "", conversation_id, "Agent command JSON contains no response."
     next_conversation = payload.get("conversation_id")
     if next_conversation is not None and not isinstance(next_conversation, str):
-        return "", conversation_id, "Agent-Command-JSON enthält ungültige conversation_id."
+        return "", conversation_id, "Agent command JSON contains an invalid conversation_id."
     return response.strip(), next_conversation or conversation_id, None
 
 
@@ -1095,7 +1095,7 @@ def run_agent_sync(
             model=model,
             request_id=request_id,
         )
-    return "", conversation_id, f"Unbekanntes AGENT_BACKEND: {AGENT_BACKEND!r}"
+    return "", conversation_id, f"Unknown AGENT_BACKEND: {AGENT_BACKEND!r}"
 
 
 class BoundedSeenSet:
@@ -1173,7 +1173,7 @@ class IdempotencyStore:
 
     def finish(self, request_id: str, status: str) -> None:
         if status not in ("completed", "failed"):
-            raise ValueError(f"Ungültiger Idempotenzstatus: {status}")
+            raise ValueError(f"Invalid idempotency status: {status}")
         with self._connect() as connection:
             connection.execute(
                 "UPDATE incoming_requests SET status = ?, updated_at = ? WHERE request_id = ?",
@@ -1226,7 +1226,7 @@ class NostrAgentBridge:
         raw = load_bot_state().get("pending_admin")
         if not isinstance(raw, dict):
             return
-        # Legacy-Einzelobjekt in die neue Absender-Map überführen.
+        # Convert the legacy single object into the per-sender map.
         entries = {str(raw.get("sender_hex")): raw} if "prompt" in raw else raw
         changed = False
         for sender_hex, item in entries.items():
@@ -1251,7 +1251,7 @@ class NostrAgentBridge:
                 continue
             self._pending_admin[sender_hex] = (prompt, expires_at, request_id, protocol)
             log.info(
-                "Ausstehenden 2FA-Auftrag nach Neustart wiederhergestellt "
+                "Restored pending 2FA task after restart "
                 "(sender=%s, request=%s)",
                 sender_hex[:12],
                 request_id,
@@ -1322,9 +1322,9 @@ class NostrAgentBridge:
             ev10050 = ns.EventBuilder(ns.Kind(10050), "").tags(dm_tags).finalize(self.keys)
             await asyncio.wait_for(self.client.send_event(ev10050, ok_timeout=ok_timeout), timeout=10)
 
-            log.info("Profil (kind:0) & Relay-Listen (kind:10002/10050) veröffentlicht.")
+            log.info("Published profile (kind:0) and relay lists (kind:10002/10050).")
         except Exception as exc:
-            log.warning("Konnte Profil/Relay-Listen nicht vollständig veröffentlichen: %s", exc)
+            log.warning("Could not fully publish profile and relay lists: %s", exc)
 
     async def send_reply(self, recipient: ns.PublicKey, text: str, protocol: str) -> None:
         ok_timeout = timedelta(seconds=8)
@@ -1349,14 +1349,14 @@ class NostrAgentBridge:
                     out = await asyncio.wait_for(self.client.send_event(ev, ok_timeout=ok_timeout), timeout=12)
                 ok_relays = [str(u) for u in out.success]
                 log.info(
-                    "Antwort gesendet (%s, ok=%s) an %s: %s",
+                    "Reply sent (%s, ok=%s) to %s: %s",
                     eff_proto,
                     ok_relays,
                     recipient.to_bech32()[:16],
                     log_content(part),
                 )
             except Exception as exc:
-                log.error("Fehler beim Senden der Antwort (%s): %s", eff_proto, exc)
+                log.error("Failed to send reply (%s): %s", eff_proto, exc)
 
     async def handle_agent_prompt(
         self,
@@ -1388,8 +1388,8 @@ class NostrAgentBridge:
         )
 
         async with self._agent_lock:
-            # Unmittelbar vor der Ausführung neu laden: Ein vorheriger paralleler
-            # Turn kann während der Wartezeit ein Modell in Cooldown gesetzt haben.
+            # Reload immediately before execution: an earlier parallel turn may
+            # have put a model into cooldown while this turn was waiting.
             state = load_bot_state()
             user_state = sender_ai_state(state, sender_hex)
             now_ts = time.time()
@@ -1411,11 +1411,13 @@ class NostrAgentBridge:
                 model_key = preset_to_model(preset)[0] or preset
                 if model_key in exhausted:
                     until = datetime.fromtimestamp(exhausted[model_key]).strftime("%H:%M")
-                    fallback_notes.append(f"{preset_to_model(preset)[1]} erschöpft (bis {until})")
+                    fallback_notes.append(
+                        f"{preset_to_model(preset)[1]} exhausted (until {until})"
+                    )
                 elif model_key in transient:
                     until = datetime.fromtimestamp(transient[model_key]).strftime("%H:%M:%S")
                     fallback_notes.append(
-                        f"{preset_to_model(preset)[1]} temporär gestört (bis {until})"
+                        f"{preset_to_model(preset)[1]} temporarily unavailable (until {until})"
                     )
 
             if not ordered:
@@ -1428,22 +1430,22 @@ class NostrAgentBridge:
                         relevant_cooldowns.append(transient[model_key])
                 retry_at = datetime.fromtimestamp(min(relevant_cooldowns)).strftime("%H:%M:%S")
                 log.warning(
-                    "Kein Modell verfügbar (route=%s, preset=%s, cooldown_bis=%s)",
+                    "No model available (route=%s, preset=%s, cooldown_until=%s)",
                     route_reason,
                     chosen_preset,
                     retry_at,
                 )
                 await self.send_reply(
                     sender,
-                    f"⏳ Alle Modelle der Fallback-Kette sind vorübergehend im Cooldown. "
-                    f"Nächster Versuch ab etwa {retry_at}.",
+                    f"⏳ All models in the fallback chain are temporarily in cooldown. "
+                    f"Try again at about {retry_at}.",
                     protocol,
                 )
                 return
 
             first_label = preset_to_model(ordered[0])[1]
             log.info(
-                "Starte Agent-Backend (backend=%s, admin=%s, mode=%s, route=%s, preset=%s, kandidaten=%s)",
+                "Starting agent backend (backend=%s, admin=%s, mode=%s, route=%s, preset=%s, candidates=%s)",
                 AGENT_BACKEND,
                 admin_mode,
                 model_override or configured_mode,
@@ -1454,11 +1456,11 @@ class NostrAgentBridge:
             if admin_mode:
                 await self.send_reply(
                     sender,
-                    f"🔐 2FA bestätigt – führe Admin-Auftrag aus… ({first_label})",
+                    f"🔐 2FA confirmed — executing admin task… ({first_label})",
                     protocol,
                 )
             else:
-                await self.send_reply(sender, f"🤔 Einen Moment… ({first_label})", protocol)
+                await self.send_reply(sender, f"🤔 One moment… ({first_label})", protocol)
 
             conv_id: str | None = user_state.get("conversation_id") or None
             response, new_conv_id, err = "", conv_id, None
@@ -1481,8 +1483,8 @@ class NostrAgentBridge:
                 )
                 error_kind = classify_model_error(err)
 
-                # Nur eindeutig ungültige Conversation-IDs einmal ohne alten Kontext prüfen.
-                # Admin-Turns werden nie automatisch wiederholt, da Tools bereits gewirkt haben könnten.
+                # Retry a clearly invalid conversation ID once without old context.
+                # Admin turns are never retried because tools may already have taken effect.
                 if (
                     err
                     and conv_id
@@ -1491,7 +1493,7 @@ class NostrAgentBridge:
                     and RETRY_POLICY["conversation_retry"]
                 ):
                     log.warning(
-                        "Fortsetzen einer Conversation fehlgeschlagen (%s) – starte neu.",
+                        "Failed to resume conversation (%s); starting a new one.",
                         log_content(err),
                     )
                     response, new_conv_id, err = await asyncio.to_thread(
@@ -1509,8 +1511,8 @@ class NostrAgentBridge:
                 key = chosen_model or preset
 
                 if err and admin_mode:
-                    # Den Admin-Auftrag nie wiederholen, den eindeutig erkannten
-                    # Providerfehler aber für nachfolgende Turns vormerken.
+                    # Never retry the admin task, but record a clearly classified
+                    # provider error for subsequent turns.
                     if error_kind == "quota":
                         exhausted[key] = time.time() + model_cooldown_seconds(error_kind, err)
                         transient.pop(key, None)
@@ -1530,7 +1532,7 @@ class NostrAgentBridge:
                         )
                     log.error(
                         "agent_result route=%s preset=%s model=%s result=%s duration=%.1fs "
-                        "(Admin-Turn wird aus Sicherheitsgründen nicht wiederholt: %s)",
+                        "(admin turn is not retried for safety: %s)",
                         route_reason,
                         preset,
                         key,
@@ -1551,7 +1553,7 @@ class NostrAgentBridge:
                             "transient_models": transient,
                         }
                     )
-                    fallback_notes.append(f"{model_label} erschöpft")
+                    fallback_notes.append(f"{model_label} exhausted")
                     log.warning(
                         "agent_result request=%s route=%s preset=%s model=%s result=quota duration=%.1fs (%s)",
                         request_id or "-",
@@ -1574,7 +1576,7 @@ class NostrAgentBridge:
                             "transient_models": transient,
                         }
                     )
-                    fallback_notes.append(f"{model_label} temporär gestört")
+                    fallback_notes.append(f"{model_label} temporarily unavailable")
                     log.warning(
                         "agent_result request=%s route=%s preset=%s model=%s result=transient duration=%.1fs "
                         "fallback=%s (%s)",
@@ -1586,9 +1588,9 @@ class NostrAgentBridge:
                         RETRY_POLICY["transient_fallback"],
                         log_content(err, 300),
                     )
-                    # Ein Timeout/Verbindungsabbruch kann nach einer bereits wirksamen
-                    # Werkzeugaktion auftreten. Ohne Tool-seitige Idempotenz daher
-                    # standardmäßig kein automatischer zweiter Modellversuch.
+                    # A timeout or disconnect can happen after a tool action has
+                    # already taken effect. Without tool-side idempotency, do not
+                    # attempt a second model by default.
                     if RETRY_POLICY["transient_fallback"]:
                         continue
                     break
@@ -1640,45 +1642,45 @@ class NostrAgentBridge:
                 )
 
             if err:
-                log.error("Agent-Fehler (admin=%s): %s", admin_mode, log_content(err, 600))
+                log.error("Agent error (admin=%s): %s", admin_mode, log_content(err, 600))
                 if is_perm_denied and not admin_mode:
                     self._set_pending_admin(prompt, sender, protocol, request_id)
                     log.info(
-                        "Admin-Auftrag automatisch vorgemerkt (Berechtigung, request=%s, %s)",
+                        "Admin task queued automatically (permission, request=%s, %s)",
                         request_id or "-",
                         log_content(prompt),
                     )
                     await self.send_reply(
                         sender,
                         (
-                            f"🔐 Für diese Aktion sind 2FA-Admin-Rechte nötig:\n„{prompt}“\n\n"
-                            "Bitte sende jetzt nur noch deinen 6-stelligen 2FA-Code "
-                            f"(gültig {ADMIN_PENDING_TTL_SECONDS}s, oder „cancel“)."
+                            f"🔐 This action requires 2FA-protected admin access:\n“{prompt}”\n\n"
+                            "Now send only your 6-digit 2FA code "
+                            f"(valid for {ADMIN_PENDING_TTL_SECONDS}s, or send “cancel”)."
                         ),
                         protocol,
                     )
                 elif is_perm_denied and admin_mode:
                     await self.send_reply(
                         sender,
-                        "🔒 Diese Aktion ist auch im Admin-Modus durch Sicherheitsregeln gesperrt.",
+                        "🔒 This action is blocked by security policy even in admin mode.",
                         protocol,
                     )
                 else:
-                    await self.send_reply(sender, f"❌ Agent-Fehler: {err}", protocol)
+                    await self.send_reply(sender, f"❌ Agent error: {err}", protocol)
             else:
                 if not admin_mode:
                     clean_response, admin_task = extract_need_admin(response)
                     if admin_task:
                         self._set_pending_admin(admin_task, sender, protocol, request_id)
                         log.info(
-                            "Admin-Auftrag automatisch vorgemerkt (NEED_ADMIN, request=%s, %s)",
+                            "Admin task queued automatically (NEED_ADMIN, request=%s, %s)",
                             request_id or "-",
                             log_content(admin_task),
                         )
                         prompt_msg = (
-                            f"🔐 Für diesen Schritt sind 2FA-Admin-Rechte nötig:\n„{admin_task}“\n\n"
-                            "Bitte sende jetzt nur noch deinen 6-stelligen 2FA-Code "
-                            f"(gültig {ADMIN_PENDING_TTL_SECONDS}s, oder „cancel“)."
+                            f"🔐 This step requires 2FA-protected admin access:\n“{admin_task}”\n\n"
+                            "Now send only your 6-digit 2FA code "
+                            f"(valid for {ADMIN_PENDING_TTL_SECONDS}s, or send “cancel”)."
                         )
                         reply_text = f"{clean_response}\n\n{prompt_msg}" if clean_response else prompt_msg
                         reply_text += model_footer
@@ -1696,28 +1698,28 @@ class NostrAgentBridge:
         request_id: str | None = None,
     ) -> bool:
         if not self._is_owner(sender):
-            log.warning("Admin-Versuch eines Nicht-Owners abgewiesen.")
-            await self.send_reply(sender, "🔒 Admin-Aktionen sind nur für den Owner erlaubt.", protocol)
+            log.warning("Rejected admin attempt by a non-owner.")
+            await self.send_reply(sender, "🔒 Admin actions are restricted to the owner.", protocol)
             return False
         if not admin_backend_ready():
-            log.error("Admin-Modus verweigert: Backend-Sicherheitsprofil fehlt oder ist deaktiviert.")
+            log.error("Admin mode denied: backend security profile is missing or disabled.")
             await self.send_reply(
                 sender,
-                "🔒 Admin-Modus ist nicht vollständig konfiguriert.",
+                "🔒 Admin mode is not fully configured.",
                 protocol,
             )
             return False
         now = time.monotonic()
         if now < self._admin_lockout_until:
             rem = int(self._admin_lockout_until - now) + 1
-            await self.send_reply(sender, f"🔒 Admin-Zugang vorübergehend gesperrt ({rem}s).", protocol)
+            await self.send_reply(sender, f"🔒 Admin access is temporarily locked ({rem}s).", protocol)
             return False
 
         secret = os.environ.get("NOSTR_ADMIN_TOTP_SECRET", "").strip()
         if not secret:
             await self.send_reply(
                 sender,
-                "⚠️ 2FA ist noch nicht konfiguriert (NOSTR_ADMIN_TOTP_SECRET fehlt).",
+                "⚠️ 2FA is not configured (NOSTR_ADMIN_TOTP_SECRET is missing).",
                 protocol,
             )
             return False
@@ -1734,17 +1736,24 @@ class NostrAgentBridge:
                 self._admin_lockout_until = now + ADMIN_LOCKOUT_SECONDS
                 self._admin_fails.clear()
                 self._clear_pending_admin(sender.to_hex())
-                log.warning("Admin-2FA wegen zu vieler Fehlversuche für %ds gesperrt.", ADMIN_LOCKOUT_SECONDS)
-                await self.send_reply(sender, "🔒 Zu viele falsche 2FA-Codes – für 5 Minuten gesperrt.", protocol)
+                log.warning(
+                    "Admin 2FA locked for %ds after too many failed attempts.",
+                    ADMIN_LOCKOUT_SECONDS,
+                )
+                await self.send_reply(
+                    sender,
+                    "🔒 Too many incorrect 2FA codes — locked for 5 minutes.",
+                    protocol,
+                )
             else:
-                log.warning("Ungültiger oder bereits benutzter Admin-2FA-Code.")
-                await self.send_reply(sender, "❌ Ungültiger oder bereits genutzter 2FA-Code.", protocol)
+                log.warning("Invalid or already used admin 2FA code.")
+                await self.send_reply(sender, "❌ Invalid or already used 2FA code.", protocol)
             return False
 
         self._admin_fails.clear()
         self._consume_totp_step(sender.to_hex(), matched_step)
         log.info(
-            "Admin-2FA akzeptiert (step=%d, request=%s, %s)",
+            "Admin 2FA accepted (step=%d, request=%s, %s)",
             matched_step,
             request_id or "-",
             log_content(admin_prompt),
@@ -1766,13 +1775,13 @@ class NostrAgentBridge:
         request_id: str | None = None,
     ) -> None:
         if not self._is_owner(sender):
-            await self.send_reply(sender, "🔒 Admin-Aktionen sind nur für den Owner erlaubt.", protocol)
+            await self.send_reply(sender, "🔒 Admin actions are restricted to the owner.", protocol)
             return
         code, admin_prompt = parse_admin_rest(rest)
         if not admin_prompt:
             await self.send_reply(
                 sender,
-                "Nutzung:\n• !admin <Auftrag> <2FA-Code>\n• !admin <Auftrag> (danach Code senden)",
+                "Usage:\n• !admin <task> <2FA code>\n• !admin <task> (then send the code)",
                 protocol,
             )
             return
@@ -1780,16 +1789,16 @@ class NostrAgentBridge:
         if code is None:
             self._set_pending_admin(admin_prompt, sender, protocol, request_id)
             log.info(
-                "Admin-Auftrag vorgemerkt (request=%s, %s)",
+                "Admin task queued (request=%s, %s)",
                 request_id or "-",
                 log_content(admin_prompt),
             )
             await self.send_reply(
                 sender,
                 (
-                    f"🔐 Admin-Auftrag vorgemerkt:\n„{admin_prompt}“\n\n"
-                    "Bitte sende jetzt nur noch deinen 6-stelligen 2FA-Code "
-                    f"(gültig {ADMIN_PENDING_TTL_SECONDS}s, oder „cancel“)."
+                    f"🔐 Admin task queued:\n“{admin_prompt}”\n\n"
+                    "Now send only your 6-digit 2FA code "
+                    f"(valid for {ADMIN_PENDING_TTL_SECONDS}s, or send “cancel”)."
                 ),
                 protocol,
             )
@@ -1813,7 +1822,7 @@ class NostrAgentBridge:
         cleaned = raw_text.strip()
         if is_keychat_control_message(cleaned):
             log.info(
-                "Keychat-Steuernachricht von %s (%s) ignoriert.",
+                "Ignored Keychat control message from %s (%s).",
                 sender.to_bech32()[:16],
                 protocol,
             )
@@ -1821,14 +1830,15 @@ class NostrAgentBridge:
 
         if not self._is_owner(sender):
             log.warning(
-                "Nachricht eines Allowlist-Nicht-Owners abgewiesen (sender=%s, protocol=%s, request=%s).",
+                "Rejected message from an allowlisted non-owner "
+                "(sender=%s, protocol=%s, request=%s).",
                 sender.to_bech32()[:16],
                 protocol,
                 request_id or "-",
             )
             await self.send_reply(
                 sender,
-                "🔒 Dieser Bridge-Endpunkt akzeptiert Befehle nur vom konfigurierten Owner.",
+                "🔒 This bridge accepts commands only from the configured owner.",
                 protocol,
             )
             return
@@ -1848,10 +1858,14 @@ class NostrAgentBridge:
                 self._clear_pending_admin(sender_hex)
             elif same_origin and is_single_word and first in ("cancel", "abbruch", "stop"):
                 self._clear_pending_admin(sender_hex)
-                await self.send_reply(sender, "❎ Vorgemerkter Admin-Auftrag abgebrochen.", protocol)
+                await self.send_reply(sender, "❎ Pending admin task cancelled.", protocol)
                 return
             elif same_origin and re.fullmatch(r"\d{3}[ -]?\d{3}", cleaned):
-                log.info("Nachricht von %s (%s): '******' (2FA für vorgemerkten Admin-Auftrag)", sender.to_bech32()[:16], protocol)
+                log.info(
+                    "Message from %s (%s): '******' (2FA for pending admin task)",
+                    sender.to_bech32()[:16],
+                    protocol,
+                )
                 await self._verify_and_run_admin(
                     sender,
                     cleaned,
@@ -1864,17 +1878,16 @@ class NostrAgentBridge:
                 # Any other message abandons the pending admin request safely
                 self._clear_pending_admin(sender_hex)
 
-        # Ein alleinstehender TOTP darf ohne passenden Pending-Auftrag nie
-        # geloggt oder an ein Modell weitergereicht werden.
+        # Never log or forward a standalone TOTP without a matching pending task.
         if re.fullmatch(r"\d{3}[ -]?\d{3}", cleaned):
             log.info(
-                "Nachricht von %s (%s): '******' (kein passender 2FA-Auftrag)",
+                "Message from %s (%s): '******' (no matching 2FA task)",
                 sender.to_bech32()[:16],
                 protocol,
             )
             await self.send_reply(
                 sender,
-                "❌ Kein passender ausstehender 2FA-Admin-Auftrag.",
+                "❌ No matching pending 2FA admin task.",
                 protocol,
             )
             return
@@ -1882,24 +1895,24 @@ class NostrAgentBridge:
         # 3. Explicit admin command (!admin / !sudo / /admin / /sudo)
         if first in ("!admin", "!sudo", "/admin", "/sudo"):
             rest = cleaned.split(None, 1)[1] if len(parts) > 1 else ""
-            log.info("Nachricht von %s (%s): '%s <masked>'", sender.to_bech32()[:16], protocol, first)
+            log.info("Message from %s (%s): '%s <masked>'", sender.to_bech32()[:16], protocol, first)
             await self.handle_admin_command(sender, rest, protocol, request_id=request_id)
             return
 
-        # 3. Convenience without '!': "admin <Auftrag> 123456" or "admin 123456 <Auftrag>"
+        # 3. Convenience without '!': "admin <task> 123456" or "admin 123456 <task>"
         if first in ("admin", "sudo") and len(parts) >= 3:
             rest = cleaned.split(None, 1)[1]
             code, _ = parse_admin_rest(rest)
             if code is not None:
-                log.info("Nachricht von %s (%s): '%s <masked>'", sender.to_bech32()[:16], protocol, first)
+                log.info("Message from %s (%s): '%s <masked>'", sender.to_bech32()[:16], protocol, first)
                 await self.handle_admin_command(sender, rest, protocol, request_id=request_id)
                 return
 
-        # 4. Inline 2FA code without '!admin': "<Auftrag> 123456" or "123456 <Auftrag>"
+        # 4. Inline 2FA code without '!admin': "<task> 123456" or "123456 <task>"
         inline_code, inline_prompt = parse_admin_rest(cleaned)
         if inline_code is not None and inline_prompt:
             log.info(
-                "Inline-Admin-2FA von %s (%s): '<masked>'",
+                "Inline admin 2FA from %s (%s): '<masked>'",
                 sender.to_bech32()[:16],
                 protocol,
             )
@@ -1913,7 +1926,7 @@ class NostrAgentBridge:
             return
 
         log.info(
-            "Nachricht von %s (%s, request=%s): %s",
+            "Message from %s (%s, request=%s): %s",
             sender.to_bech32()[:16],
             protocol,
             request_id or "-",
@@ -1924,7 +1937,7 @@ class NostrAgentBridge:
             if is_single_word:
                 await self.send_reply(
                     sender,
-                    "Nutzung: route <Anfrage>\nBeispiel: route Entwirf eine sichere Backup-Architektur",
+                    "Usage: route <request>\nExample: route Design a secure backup architecture",
                     protocol,
                 )
                 return
@@ -1949,11 +1962,11 @@ class NostrAgentBridge:
             labels = [preset_to_model(item)[1] for item in candidates]
             await self.send_reply(
                 sender,
-                "🧭 Routing-Vorschau\n"
-                f"Modell: {labels[0]}\n"
-                f"Grund: {reason}\n"
-                f"Kette: {' → '.join(labels)}\n"
-                "Keine Modellanfrage ausgeführt.",
+                "🧭 Routing preview\n"
+                f"Model: {labels[0]}\n"
+                f"Reason: {reason}\n"
+                f"Chain: {' → '.join(labels)}\n"
+                "No model request was executed.",
                 protocol,
             )
             return
@@ -1975,33 +1988,33 @@ class NostrAgentBridge:
                     desc = f"{target_mode} ({MODEL_PRESETS[target_mode][1]})"
                 else:
                     desc = target_mode
-                await self.send_reply(sender, f"✅ Modell-Modus umgestellt auf: {desc}", protocol)
+                await self.send_reply(sender, f"✅ Model mode changed to: {desc}", protocol)
             else:
                 await self.send_reply(
                     sender,
-                    "❌ Unbekanntes Modell. Erlaubt: auto, fast, low, medium, high, "
-                    "fallback_a, fallback_b, default (oder eine gültige Modell-ID).",
+                    "❌ Unknown model. Allowed: auto, fast, low, medium, high, "
+                    "fallback_a, fallback_b, default (or a valid model ID).",
                     protocol,
                 )
             return
 
         if is_single_word and first in ("new", "/new", "reset", "/reset"):
             save_sender_ai_state(sender_hex, {"conversation_id": ""})
-            await self.send_reply(sender, "🔄 Neue Agent-Session gestartet (Kontext zurückgesetzt).", protocol)
+            await self.send_reply(sender, "🔄 Started a new agent session (context reset).", protocol)
             return
 
         if is_single_word and first in ("help", "/help", "?", "hilfe"):
             help_lines = [f"🤖 {self.bot_name}"]
             help_lines.extend(
                 [
-                    "• route <Anfrage> – Routing und Fallback-Kette ohne Modellaufruf anzeigen",
-                    "• model – Modell-Modus anzeigen/wechseln",
-                    "• new – neue Agent-Session starten",
+                    "• route <request> — show routing and fallback chain without calling a model",
+                    "• model — show or change model mode",
+                    "• new — start a new agent session",
                 ]
             )
             if ADMIN_ENABLED:
-                help_lines.append("• !admin <Auftrag> – einmalige TOTP-geschützte Admin-Freigabe")
-            help_lines.append("• Alles andere – direkt an den konfigurierten Agent-Backend senden")
+                help_lines.append("• !admin <task> — one-time TOTP-protected admin approval")
+            help_lines.append("• Anything else — send directly to the configured agent backend")
             await self.send_reply(
                 sender,
                 "\n".join(help_lines),
@@ -2009,7 +2022,7 @@ class NostrAgentBridge:
             )
             return
 
-        # Optional explicit prefix ("ai <frage>" / "/ai <frage>") or inline model tag ("#high <frage>")
+        # Optional explicit prefix ("ai <question>") or inline model tag ("#high <question>").
         prompt = cleaned
         if first in ("ai", "/ai", "ask", "/ask") and len(parts) > 1:
             prompt = cleaned.split(None, 1)[1].strip()
@@ -2053,7 +2066,7 @@ class NostrAgentBridge:
             )
         except Exception:
             self.idempotency.finish(request_id, "failed")
-            log.exception("Request fehlgeschlagen (request=%s); kein automatischer Replay", request_id)
+            log.exception("Request failed (request=%s); no automatic replay", request_id)
             return
         self.idempotency.finish(request_id, "completed")
 
@@ -2063,7 +2076,7 @@ class NostrAgentBridge:
             return
 
         if not event.verify():
-            log.warning("Ungültige Signatur ignoriert: %s", ev_id[:12])
+            log.warning("Ignored invalid signature: %s", ev_id[:12])
             return
 
         kind_num = event.kind().as_u16()
@@ -2081,13 +2094,13 @@ class NostrAgentBridge:
             try:
                 plaintext = ns.nip04_decrypt(self.keys.secret_key(), sender, event.content())
             except Exception as exc:
-                log.warning("NIP-04 Entschlüsselung fehlgeschlagen (%s): %s", ev_id[:12], exc)
+                log.warning("NIP-04 decryption failed (%s): %s", ev_id[:12], exc)
                 return
             if not self.seen_messages.add_if_new(f"4:{ev_id}"):
                 return
             request_id = stable_request_id(f"nip04:{ev_id}")
             if not self.idempotency.reserve(request_id, "nip04"):
-                log.info("Duplikat dauerhaft unterdrückt (request=%s)", request_id)
+                log.info("Permanently suppressed duplicate (request=%s)", request_id)
                 return
             self._spawn(self.handle_reserved_request(sender, plaintext, "nip04", request_id))
             return
@@ -2096,7 +2109,7 @@ class NostrAgentBridge:
             try:
                 unwrapped = ns.UnwrappedGift.from_gift_wrap(self.keys, event)
             except Exception as exc:
-                log.debug("NIP-17 Unwrap fehlgeschlagen (%s): %s", ev_id[:12], exc)
+                log.debug("NIP-17 unwrap failed (%s): %s", ev_id[:12], exc)
                 return
             sender = unwrapped.sender()
             sender_hex = sender.to_hex()
@@ -2113,22 +2126,22 @@ class NostrAgentBridge:
                 rumor = rumor.ensure_id()
                 rumor_id = rumor.id()
             if rumor_id is None:
-                log.warning("NIP-17-Rumor ohne berechenbare Event-ID ignoriert.")
+                log.warning("Ignored NIP-17 rumor without a computable event ID.")
                 return
             dedup_key = f"17:{rumor_id.to_hex()}"
             if not self.seen_messages.add_if_new(dedup_key):
                 return
             request_id = stable_request_id(f"nip17:{dedup_key}")
             if not self.idempotency.reserve(request_id, "nip17"):
-                log.info("Duplikat dauerhaft unterdrückt (request=%s)", request_id)
+                log.info("Permanently suppressed duplicate (request=%s)", request_id)
                 return
             self._spawn(
                 self.handle_reserved_request(sender, rumor.content(), "nip17", request_id)
             )
 
     async def run(self) -> None:
-        log.info("Starte %s | Bot: %s…", self.bot_name, self.bot_pk.to_bech32()[:16])
-        log.info("Autorisierte Pubkeys: %d | Relays: %d", len(self.allowed_pubkeys), len(self.relays))
+        log.info("Starting %s | Bot: %s…", self.bot_name, self.bot_pk.to_bech32()[:16])
+        log.info("Authorized pubkeys: %d | Relays: %d", len(self.allowed_pubkeys), len(self.relays))
 
         for url in self.relays:
             await self.client.add_relay(ns.RelayUrl.parse(url))
@@ -2136,7 +2149,7 @@ class NostrAgentBridge:
         await self.client.connect(timedelta(seconds=5))
         relays_map = await self.client.relays()
         connected = sum(1 for relay in relays_map.values() if "CONNECTED" in str(relay.status()).upper())
-        log.info("Relay-Status: %d/%d verbunden", connected, len(relays_map))
+        log.info("Relay status: %d/%d connected", connected, len(relays_map))
 
         filter_nip17 = (
             ns.Filter()
@@ -2156,9 +2169,9 @@ class NostrAgentBridge:
 
         await self.client.subscribe(ns.ReqTarget.auto(filters))
         if NIP17_ONLY:
-            log.info("Lausche strikt auf NIP-17 DMs (NIP-04 deaktiviert)…")
+            log.info("Listening strictly for NIP-17 DMs (NIP-04 disabled)…")
         else:
-            log.info("Lausche auf NIP-04 & NIP-17 DMs…")
+            log.info("Listening for NIP-04 and NIP-17 DMs…")
         if PUBLISH_NOSTR_PROFILE:
             self._spawn(self.publish_profile_and_relays())
         stream = self.client.notifications()
@@ -2181,7 +2194,7 @@ class NostrAgentBridge:
             elif notif.is_shutdown():
                 break
 
-        log.info("Beende Nostr-Bot…")
+        log.info("Stopping Nostr bot…")
         for t in list(self._tasks):
             t.cancel()
         await self.client.shutdown()
@@ -2190,7 +2203,7 @@ class NostrAgentBridge:
 async def main_async() -> int:
     load_env_file(ENV_FILE)
     if AGENT_BACKEND not in {"agy", "command"}:
-        log.error("AGENT_BACKEND muss 'agy' oder 'command' sein.")
+        log.error("AGENT_BACKEND must be 'agy' or 'command'.")
         return 1
     placeholder_models = sorted(
         name
@@ -2199,8 +2212,8 @@ async def main_async() -> int:
     )
     if placeholder_models:
         log.error(
-            "Model-Routing enthält nicht funktionsfähige Beispiel-IDs (%s). "
-            "Passe %s an das Agent-Backend an.",
+            "Model routing contains nonfunctional example IDs (%s). "
+            "Adapt %s to the agent backend.",
             ", ".join(placeholder_models),
             ROUTING_CONFIG_FILE,
         )
@@ -2208,48 +2221,48 @@ async def main_async() -> int:
     if AGENT_BACKEND == "agy" and not (
         os.path.isfile(AGY_BIN) and os.access(AGY_BIN, os.X_OK)
     ):
-        log.error("AGY_BIN ist nicht ausführbar oder fehlt: %s", AGY_BIN)
+        log.error("AGY_BIN is missing or not executable: %s", AGY_BIN)
         return 1
     if AGENT_BACKEND == "command" and not AGENT_COMMAND:
-        log.error("AGENT_COMMAND fehlt für AGENT_BACKEND=command.")
+        log.error("AGENT_COMMAND is missing for AGENT_BACKEND=command.")
         return 1
     if ADMIN_ENABLED and not admin_backend_ready():
-        log.error("Admin-Modus ist aktiviert, aber das Admin-Backend ist nicht sicher konfiguriert.")
+        log.error("Admin mode is enabled, but the admin backend is not configured securely.")
         return 1
     nsec = os.environ.get("NOSTR_BOT_NSEC", "").strip()
     if not nsec:
-        log.error("NOSTR_BOT_NSEC nicht gesetzt (erwartet in %s).", ENV_FILE)
+        log.error("NOSTR_BOT_NSEC is not set (expected in %s).", ENV_FILE)
         return 1
 
     try:
         allowed = parse_allowed_pubkeys(os.environ.get("NOSTR_ALLOWED_PUBKEYS", ""))
     except Exception:
-        log.error("NOSTR_ALLOWED_PUBKEYS enthält einen ungültigen Schlüssel.")
+        log.error("NOSTR_ALLOWED_PUBKEYS contains an invalid key.")
         return 1
     if not allowed:
-        log.error("NOSTR_ALLOWED_PUBKEYS ist leer – verweigere Start aus Sicherheitsgründen.")
+        log.error("NOSTR_ALLOWED_PUBKEYS is empty; refusing to start for safety.")
         return 1
     owner_raw = os.environ.get("NOSTR_OWNER_PUBKEY", "").strip()
     if not owner_raw:
-        log.error("NOSTR_OWNER_PUBKEY fehlt – verweigere Start aus Sicherheitsgründen.")
+        log.error("NOSTR_OWNER_PUBKEY is missing; refusing to start for safety.")
         return 1
     try:
         owner_hex = ns.PublicKey.parse(owner_raw).to_hex()
     except Exception:
-        log.error("NOSTR_OWNER_PUBKEY ist ungültig.")
+        log.error("NOSTR_OWNER_PUBKEY is invalid.")
         return 1
     if owner_hex not in allowed:
-        log.error("NOSTR_OWNER_PUBKEY ist nicht in NOSTR_ALLOWED_PUBKEYS enthalten.")
+        log.error("NOSTR_OWNER_PUBKEY is not included in NOSTR_ALLOWED_PUBKEYS.")
         return 1
     if migrate_legacy_ai_state(owner_hex):
-        log.info("Geteilten Legacy-KI-Zustand dem Eigentümer zugeordnet.")
+        log.info("Assigned shared legacy AI state to the owner.")
 
     relays = parse_relays(os.environ.get("NOSTR_RELAYS", ""))
     bot_name = os.environ.get("NOSTR_BOT_NAME", "Nostr Agent Bridge").strip() or "Nostr Agent Bridge"
     try:
         keys = ns.Keys.parse(nsec)
     except Exception:
-        log.error("NOSTR_BOT_NSEC ist ungültig.")
+        log.error("NOSTR_BOT_NSEC is invalid.")
         return 1
 
     bot = NostrAgentBridge(
