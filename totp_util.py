@@ -38,7 +38,7 @@ def verify_totp(
     *,
     last_used_step: int = -1,
     window: int = 1,
-    period: int = 60,
+    period: int = 30,
     now: float | None = None,
 ) -> tuple[bool, int]:
     """Verify a 6-digit TOTP code with replay protection.
@@ -67,7 +67,7 @@ def build_otpauth_uri(
     secret_b32: str,
     account: str = "admin",
     issuer: str = "Nostr-Agent-Bridge",
-    period: int = 60,
+    period: int = 30,
 ) -> str:
     label = quote(f"{issuer}:{account}")
     iss = quote(issuer)
@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Generate a new Base32 TOTP secret and otpauth:// URI.",
     )
-    parser.add_argument("--period", type=int, default=60, help="TOTP step period in seconds (default: 60).")
+    parser.add_argument("--period", type=int, default=30, help="TOTP step period in seconds (default: 30).")
     parser.add_argument("--account", default="admin", help="Account label for the otpauth URI.")
     parser.add_argument("--issuer", default="Nostr-Agent-Bridge", help="Issuer label for the otpauth URI.")
     args = parser.parse_args(argv)
@@ -95,10 +95,15 @@ def main(argv: list[str] | None = None) -> int:
     print(f"NOSTR_ADMIN_TOTP_SECRET={secret}")
     print(f"NOSTR_ADMIN_TOTP_PERIOD={args.period}")
     print(f"OTPAUTH_URI={uri}")
-    if args.period != 30:
+    if args.period == 30:
         print(
-            "Note: Some authenticator apps hardcode 30-second periods. "
-            "Use a flexible app such as KeePassXC, KeePassDX, or Aegis, or re-run with --period 30."
+            "Tip: If 30s feels rushed over mobile Nostr relays, you can use a longer period "
+            "(e.g. --period 60) with a flexible authenticator app such as KeePassXC, KeePassDX, or Aegis."
+        )
+    else:
+        print(
+            "Note: Custom TOTP periods require a flexible authenticator app such as "
+            "KeePassXC, KeePassDX, or Aegis (some apps hardcode 30 seconds)."
         )
     return 0
 

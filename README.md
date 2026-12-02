@@ -193,10 +193,12 @@ Generate a dedicated TOTP secret and `otpauth://` URI with:
   ~/.local/share/nostr-agent-bridge/totp_util.py --generate
 ```
 
-Because `NOSTR_ADMIN_TOTP_PERIOD` defaults to `60` seconds, use a flexible
-authenticator app that respects custom TOTP periods (such as **KeePassXC**,
-**KeePassDX**, or **Aegis**). If your authenticator app hardcodes 30-second
-codes, pass `--period 30` and set `NOSTR_ADMIN_TOTP_PERIOD=30`.
+`NOSTR_ADMIN_TOTP_PERIOD` defaults to `30` seconds for broad compatibility with
+standard authenticator apps. To avoid rushing when copying codes over mobile
+Nostr relays, consider using a longer period (for example `--period 60` and
+`NOSTR_ADMIN_TOTP_PERIOD=60`) together with a flexible authenticator app that
+respects custom TOTP periods, such as **KeePassXC**, **KeePassDX**, or
+**Aegis**.
 
 ## Ideas, not core features
 

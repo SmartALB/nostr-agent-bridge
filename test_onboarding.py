@@ -175,15 +175,25 @@ class BridgeOnboardingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TotpCliTests(unittest.TestCase):
-    def test_generate_cli_outputs_valid_secret_and_uri(self) -> None:
+    def test_generate_cli_defaults_to_30s_and_mentions_longer_periods(self) -> None:
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            rc = totp_util.main(["--generate", "--account", "owner"])
+        self.assertEqual(rc, 0)
+        out = stdout.getvalue()
+        self.assertIn("NOSTR_ADMIN_TOTP_SECRET=", out)
+        self.assertIn("NOSTR_ADMIN_TOTP_PERIOD=30", out)
+        self.assertIn("OTPAUTH_URI=otpauth://totp/", out)
+        self.assertIn("period=30", out)
+        self.assertIn("KeePassXC", out)
+
+    def test_generate_cli_supports_custom_period(self) -> None:
         stdout = io.StringIO()
         with redirect_stdout(stdout):
             rc = totp_util.main(["--generate", "--period", "60", "--account", "owner"])
         self.assertEqual(rc, 0)
         out = stdout.getvalue()
-        self.assertIn("NOSTR_ADMIN_TOTP_SECRET=", out)
         self.assertIn("NOSTR_ADMIN_TOTP_PERIOD=60", out)
-        self.assertIn("OTPAUTH_URI=otpauth://totp/", out)
         self.assertIn("period=60", out)
         self.assertIn("KeePassXC", out)
 
