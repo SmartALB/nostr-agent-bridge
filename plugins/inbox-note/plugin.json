@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "inbox-note",
+  "description": "Idempotent Markdown inbox capture (deduplicated by request_id)",
+  "executable": "inbox_note.py",
+  "triggers": ["note", "/note"],
+  "requires_totp": false,
+  "timeout_seconds": 10,
+  "default_args": ["--file", "{STATE_DIR}/inbox.md"]
+}

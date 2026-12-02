@@ -221,3 +221,143 @@ def run_plugin_sync(
     if not raw_out:
         return "", f"Plugin '{spec.name}' returned no output."
     return raw_out, None
+
+
+def discover_installed_plugins(plugins_dir: Path) -> dict[str, dict[str, Any]]:
+    """Discover pre-installed, manifest-backed plugins under plugins_dir."""
+    catalog: dict[str, dict[str, Any]] = {}
+    if not plugins_dir.is_dir():
+        return catalog
+    for manifest_path in sorted(plugins_dir.glob("*/plugin.json")):
+        try:
+            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(raw, dict) or raw.get("schema_version") != 1:
+            continue
+        name = raw.get("name")
+        executable = raw.get("executable")
+        triggers = raw.get("triggers")
+        if (
+            not isinstance(name, str)
+            or PLUGIN_NAME_RE.fullmatch(name) is None
+            or not isinstance(executable, str)
+            or "/" in executable
+            or "\\" in executable
+            or ".." in executable
+            or not isinstance(triggers, list)
+            or not triggers
+        ):
+            continue
+        exe_path = (manifest_path.parent / executable).resolve()
+        if exe_path.parent != manifest_path.parent.resolve():
+            continue
+        if not (exe_path.is_file() and os.access(exe_path, os.X_OK)):
+            continue
+        entry = dict(raw)
+        entry["_exe_path"] = str(exe_path)
+        catalog[name] = entry
+    return catalog
+
+
+def _write_plugins_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _read_raw_plugins_json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {"schema_version": 1, "plugins": []}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("schema_version") != 1 or not isinstance(raw.get("plugins"), list):
+        raise ValueError(f"Invalid plugins config in {path}")
+    return raw
+
+
+def build_installed_plugin_entry(
+    name: str,
+    extra_arg: str,
+    *,
+    plugins_dir: Path,
+    state_dir: Path,
+) -> dict[str, Any]:
+    catalog = discover_installed_plugins(plugins_dir)
+    manifest = catalog.get(name)
+    if manifest is None:
+        raise ValueError(f"Unknown installed plugin '{name}'. Run 'plugins available' to list options.")
+
+    command = [str(manifest["_exe_path"])]
+    default_args = manifest.get("default_args")
+    if isinstance(default_args, list):
+        for item in default_args:
+            command.append(str(item).replace("{STATE_DIR}", str(state_dir)))
+
+    req_flag = manifest.get("required_arg_flag")
+    if isinstance(req_flag, str) and req_flag:
+        arg_val = extra_arg.strip()
+        hint = str(manifest.get("required_arg_hint") or "<value>")
+        if not arg_val:
+            raise ValueError(f"Plugin '{name}' requires an argument: plugins enable {name} {hint}")
+        pattern = manifest.get("required_arg_pattern")
+        if isinstance(pattern, str) and re.fullmatch(pattern, arg_val) is None:
+            raise ValueError(f"Invalid argument for plugin '{name}': {arg_val!r}")
+        command.extend([req_flag, arg_val])
+    elif extra_arg.strip():
+        raise ValueError(f"Plugin '{name}' does not accept extra arguments via chat.")
+
+    return {
+        "name": name,
+        "triggers": list(manifest["triggers"]),
+        "command": command,
+        "requires_totp": bool(manifest.get("requires_totp", False)),
+        "timeout_seconds": int(manifest.get("timeout_seconds", 15)),
+    }
+
+
+def enable_installed_plugin(
+    name: str,
+    extra_arg: str,
+    *,
+    plugins_dir: Path,
+    config_path: Path,
+    state_dir: Path,
+) -> tuple[list[PluginSpec], dict[str, PluginSpec]]:
+    entry = build_installed_plugin_entry(
+        name,
+        extra_arg,
+        plugins_dir=plugins_dir,
+        state_dir=state_dir,
+    )
+    raw = _read_raw_plugins_json(config_path)
+    plugins_list = [p for p in raw["plugins"] if not (isinstance(p, dict) and p.get("name") == name)]
+    plugins_list.append(entry)
+    new_payload = {"schema_version": 1, "plugins": plugins_list}
+    _write_plugins_json(config_path, new_payload)
+    return load_plugins_config(config_path)
+
+
+def disable_plugin(
+    name: str,
+    *,
+    config_path: Path,
+) -> tuple[list[PluginSpec], dict[str, PluginSpec]]:
+    raw = _read_raw_plugins_json(config_path)
+    before = len(raw["plugins"])
+    plugins_list = [p for p in raw["plugins"] if not (isinstance(p, dict) and p.get("name") == name)]
+    if len(plugins_list) == before:
+        raise ValueError(f"Plugin '{name}' is not currently enabled.")
+    _write_plugins_json(config_path, {"schema_version": 1, "plugins": plugins_list})
+    return load_plugins_config(config_path)

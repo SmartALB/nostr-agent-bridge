@@ -247,6 +247,43 @@ class BridgePluginDispatchTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("requires TOTP approval", json.loads(proc2.stdout)["error"])
 
+    async def test_totp_plugins_enable_and_disable_live_from_catalog(self) -> None:
+        fresh_plugins_cfg = self.root / "fresh_plugins.json"
+        secret = totp_util.generate_base32_secret()
+        step_now = int(time.time() // nostr_bot.ADMIN_TOTP_PERIOD)
+        code1 = totp_util.totp_at(secret, step_now)
+        code2 = totp_util.totp_at(secret, step_now + 1)
+
+        with (
+            patch.dict(os.environ, {"NOSTR_ADMIN_TOTP_SECRET": secret}, clear=False),
+            patch.object(nostr_bot, "PLUGINS_CONFIG_FILE", fresh_plugins_cfg),
+            patch.object(nostr_bot, "PLUGINS_INSTALL_DIR", ROOT / "plugins"),
+            patch.object(nostr_bot, "STATE_DIR", self.root),
+        ):
+            bot = self._make_bot()
+            owner_pk = self.owner_keys.public_key()
+            with patch.object(bot, "send_reply", new_callable=AsyncMock) as reply_mock:
+                await bot.handle_command(owner_pk, "plugins available", "nip17", request_id="r0")
+                self.assertIn("inbox-note [available]", reply_mock.await_args_list[-1].args[1])
+
+                await bot.handle_command(owner_pk, "plugins enable inbox-note", "nip17", request_id="r1")
+                self.assertIn("Confirm plugin change with 2FA", reply_mock.await_args_list[-1].args[1])
+
+                await bot.handle_command(owner_pk, code1, "nip17", request_id="r2")
+                self.assertIn("enabled and loaded live", reply_mock.await_args_list[-1].args[1])
+                self.assertIn("note", bot.plugin_triggers)
+
+                # Immediately usable without restart
+                await bot.handle_command(owner_pk, "note Live enabled!", "nip17", request_id="r3")
+                self.assertIn("Saved to inbox.md", reply_mock.await_args_list[-1].args[1])
+
+                # Disable live with next TOTP step
+                await bot.handle_command(owner_pk, "plugins disable inbox-note", "nip17", request_id="r4")
+                self.assertIn("Confirm plugin change with 2FA", reply_mock.await_args_list[-1].args[1])
+                await bot.handle_command(owner_pk, code2, "nip17", request_id="r5")
+                self.assertIn("disabled and unloaded live", reply_mock.await_args_list[-1].args[1])
+                self.assertNotIn("note", bot.plugin_triggers)
+
 
 if __name__ == "__main__":
     unittest.main()

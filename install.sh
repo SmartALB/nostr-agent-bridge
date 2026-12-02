@@ -47,6 +47,9 @@ for plugin_dir in "$src"/plugins/*/; do
   [[ -d "$plugin_dir" ]] || continue
   plugin_name="$(basename -- "$plugin_dir")"
   install -d -m 0755 "$install_dir/plugins/$plugin_name"
+  if [[ -f "$plugin_dir/plugin.json" ]]; then
+    install -m 0644 "$plugin_dir/plugin.json" "$install_dir/plugins/$plugin_name/plugin.json"
+  fi
   for file in "$plugin_dir"*.py; do
     [[ -f "$file" ]] || continue
     install -m 0755 "$file" "$install_dir/plugins/$plugin_name/$(basename -- "$file")"

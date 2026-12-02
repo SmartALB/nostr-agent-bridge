@@ -69,7 +69,15 @@ load_env_file(ENV_FILE)
 
 import nostr_sdk as ns
 
-from plugin_runner import PluginSpec, load_plugins_config, run_plugin_sync
+from plugin_runner import (
+    PluginSpec,
+    build_installed_plugin_entry,
+    disable_plugin,
+    discover_installed_plugins,
+    enable_installed_plugin,
+    load_plugins_config,
+    run_plugin_sync,
+)
 from totp_util import verify_totp
 
 logging.basicConfig(
@@ -93,6 +101,9 @@ IDEMPOTENCY_DB_FILE = Path(
 )
 PLUGINS_CONFIG_FILE = Path(
     os.environ.get("NOSTR_PLUGINS_FILE", str(CONFIG_DIR / "plugins.json"))
+)
+PLUGINS_INSTALL_DIR = Path(
+    os.environ.get("NOSTR_PLUGINS_DIR", str(BASE_DIR / "plugins"))
 )
 AGY_SAFE_SETTINGS = Path(
     os.environ.get("AGY_SAFE_SETTINGS", str(CONFIG_DIR / "agy-safe.json"))
@@ -1259,6 +1270,7 @@ class NostrAgentBridge:
         self._admin_lockout_until = 0.0
         self._pending_admin: dict[str, tuple[str, float, str | None, str]] = {}
         self._pending_plugin: dict[str, tuple[PluginSpec, str, str, float, str | None, str]] = {}
+        self._pending_plugin_mgmt: dict[str, tuple[str, str, str, float, str | None, str]] = {}
         self.plugins, self.plugin_triggers = load_plugins_config(PLUGINS_CONFIG_FILE)
         self._stop_event = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
@@ -1931,6 +1943,7 @@ class NostrAgentBridge:
                 self._admin_fails.clear()
                 self._clear_pending_admin(sender.to_hex())
                 self._pending_plugin.pop(sender.to_hex(), None)
+                getattr(self, "_pending_plugin_mgmt", {}).pop(sender.to_hex(), None)
                 self._save_admin_lockout()
                 log.warning(
                     "Admin 2FA locked for %ds after too many failed attempts.",
@@ -2201,6 +2214,76 @@ class NostrAgentBridge:
             elif same_origin:
                 self._pending_plugin.pop(sender_hex, None)
 
+        # 1c. Pending 2-step TOTP plugin management (enable / disable)
+        pending_mgmts = getattr(self, "_pending_plugin_mgmt", None)
+        pending_mgmt = pending_mgmts.get(sender_hex) if pending_mgmts is not None else None
+        if pending_mgmt is not None:
+            m_action, m_name, m_arg, m_expires, m_req_id, m_proto = pending_mgmt
+            same_origin = protocol == m_proto
+            if time.time() > m_expires:
+                pending_mgmts.pop(sender_hex, None)
+            elif same_origin and is_single_word and first in ("cancel", "abbruch", "stop"):
+                pending_mgmts.pop(sender_hex, None)
+                await self.send_reply(
+                    sender,
+                    f"❎ Pending plugin {m_action} ({m_name}) cancelled.",
+                    protocol,
+                )
+                return
+            elif same_origin and re.fullmatch(r"\d{3}[ -]?\d{3}", cleaned):
+                log.info(
+                    "Message from %s (%s): '******' (2FA for plugin %s '%s')",
+                    sender.to_bech32()[:16],
+                    protocol,
+                    m_action,
+                    m_name,
+                )
+                ok, matched_step = await self._verify_totp_only(sender, cleaned, protocol)
+                if ok:
+                    pending_mgmts.pop(sender_hex, None)
+                    try:
+                        if m_action == "enable":
+                            self.plugins, self.plugin_triggers = enable_installed_plugin(
+                                m_name,
+                                m_arg,
+                                plugins_dir=PLUGINS_INSTALL_DIR,
+                                config_path=PLUGINS_CONFIG_FILE,
+                                state_dir=STATE_DIR,
+                            )
+                            log.info(
+                                "Plugin '%s' enabled via 2FA (step=%d, request=%s)",
+                                m_name,
+                                matched_step,
+                                m_req_id or "-",
+                            )
+                            await self.send_reply(
+                                sender,
+                                f"✅ Plugin '{m_name}' enabled and loaded live.",
+                                protocol,
+                            )
+                        else:
+                            self.plugins, self.plugin_triggers = disable_plugin(
+                                m_name,
+                                config_path=PLUGINS_CONFIG_FILE,
+                            )
+                            log.info(
+                                "Plugin '%s' disabled via 2FA (step=%d, request=%s)",
+                                m_name,
+                                matched_step,
+                                m_req_id or "-",
+                            )
+                            await self.send_reply(
+                                sender,
+                                f"✅ Plugin '{m_name}' disabled and unloaded live.",
+                                protocol,
+                            )
+                    except Exception as exc:
+                        log.warning("Plugin %s '%s' failed: %s", m_action, m_name, exc)
+                        await self.send_reply(sender, f"❌ Plugin {m_action} failed: {exc}", protocol)
+                return
+            elif same_origin:
+                pending_mgmts.pop(sender_hex, None)
+
         # Never log or forward a standalone TOTP without a matching pending task.
         if re.fullmatch(r"\d{3}[ -]?\d{3}", cleaned):
             log.info(
@@ -2256,20 +2339,101 @@ class NostrAgentBridge:
             log_content(cleaned),
         )
 
-        if is_single_word and first in ("plugins", "/plugins"):
+        if first in ("plugins", "/plugins"):
+            sub_rest = cleaned.split(None, 1)[1].strip() if len(parts) > 1 else ""
+            sub_parts = sub_rest.split(None, 2) if sub_rest else []
+            sub_cmd = sub_parts[0].casefold() if sub_parts else ""
             active_plugins = getattr(self, "plugins", [])
-            if not active_plugins:
+            active_names = {spec.name for spec in active_plugins}
+
+            if not sub_cmd:
+                if not active_plugins:
+                    await self.send_reply(
+                        sender,
+                        "🔌 No plugins are enabled.\nUse `plugins available` to see installed plugins.",
+                        protocol,
+                    )
+                    return
+                lines = ["🔌 Enabled plugins:"]
+                for spec in active_plugins:
+                    lock = " (2FA)" if spec.requires_totp else ""
+                    lines.append(f"• {spec.name}{lock}: {', '.join(spec.triggers)}")
+                lines.append("\nManage: `plugins available`, `plugins enable <name>`, `plugins disable <name>`")
+                await self.send_reply(sender, "\n".join(lines), protocol)
+                return
+
+            if sub_cmd in ("available", "catalog", "list", "liste"):
+                catalog = discover_installed_plugins(PLUGINS_INSTALL_DIR)
+                if not catalog:
+                    await self.send_reply(sender, "🔌 No installed plugins found.", protocol)
+                    return
+                lines = ["🔌 Installed plugins:"]
+                for name, manifest in catalog.items():
+                    state_tag = "enabled" if name in active_names else "available"
+                    desc = str(manifest.get("description") or "").strip()
+                    hint = str(manifest.get("required_arg_hint") or "").strip()
+                    usage = f"plugins enable {name}" + (f" {hint}" if hint else "")
+                    lines.append(f"• {name} [{state_tag}] — {desc}\n  Enable: `{usage}`")
+                await self.send_reply(sender, "\n".join(lines), protocol)
+                return
+
+            if sub_cmd in ("enable", "disable"):
+                if len(sub_parts) < 2:
+                    await self.send_reply(
+                        sender,
+                        f"Usage: plugins {sub_cmd} <plugin-name>",
+                        protocol,
+                    )
+                    return
+                target_name = sub_parts[1].strip().lower()
+                extra_arg = sub_parts[2].strip() if len(sub_parts) >= 3 else ""
+                if not os.environ.get("NOSTR_ADMIN_TOTP_SECRET", "").strip():
+                    await self.send_reply(
+                        sender,
+                        f"🔒 `plugins {sub_cmd}` requires 2FA, but NOSTR_ADMIN_TOTP_SECRET is not configured.",
+                        protocol,
+                    )
+                    return
+                try:
+                    if sub_cmd == "enable":
+                        build_installed_plugin_entry(
+                            target_name,
+                            extra_arg,
+                            plugins_dir=PLUGINS_INSTALL_DIR,
+                            state_dir=STATE_DIR,
+                        )
+                    else:
+                        if target_name not in active_names:
+                            raise ValueError(f"Plugin '{target_name}' is not currently enabled.")
+                except ValueError as exc:
+                    await self.send_reply(sender, f"❌ {exc}", protocol)
+                    return
+                expires_at = time.time() + ADMIN_PENDING_TTL_SECONDS
+                self._pending_plugin_mgmt[sender_hex] = (
+                    sub_cmd,
+                    target_name,
+                    extra_arg,
+                    expires_at,
+                    request_id,
+                    protocol,
+                )
+                summary = f"plugins {sub_cmd} {target_name}" + (f" {extra_arg}" if extra_arg else "")
                 await self.send_reply(
                     sender,
-                    "🔌 No plugins are enabled. Configure plugins.json to opt in.",
+                    (
+                        f"🔐 Confirm plugin change with 2FA:\n“{summary}”\n\n"
+                        "Now send only your 6-digit 2FA code "
+                        f"(valid for {ADMIN_PENDING_TTL_SECONDS}s, or send “cancel”)."
+                    ),
                     protocol,
                 )
                 return
-            lines = ["🔌 Enabled plugins:"]
-            for spec in active_plugins:
-                lock = " (2FA)" if spec.requires_totp else ""
-                lines.append(f"• {spec.name}{lock}: {', '.join(spec.triggers)}")
-            await self.send_reply(sender, "\n".join(lines), protocol)
+
+            await self.send_reply(
+                sender,
+                "Usage: `plugins`, `plugins available`, `plugins enable <name> [arg]`, `plugins disable <name>`",
+                protocol,
+            )
             return
 
         plugin_spec = getattr(self, "plugin_triggers", {}).get(first)

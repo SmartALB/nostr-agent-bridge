@@ -87,7 +87,19 @@ Copy into `~/.config/nostr-agent-bridge/plugins.json` (`chmod 600`) and replace
 }
 ```
 
-Send `plugins` in your Nostr chat to list active plugins and their triggers.
+Send `plugins` in your Nostr chat to list active plugins and their triggers, or
+manage pre-installed plugins live over Nostr with 2FA (requires
+`NOSTR_ADMIN_TOTP_SECRET` in `env`):
+
+- `plugins available` — list pre-installed plugins from the catalog
+- `plugins enable <name> [arg]` — confirm with 6-digit TOTP code to enable live
+  (e.g. `plugins enable inbox-note` or
+  `plugins enable service-toggle snowflake-proxy.service`)
+- `plugins disable <name>` — confirm with 6-digit TOTP code to disable live
+
+Only pre-installed, manifest-backed plugins in the bridge's `plugins/`
+directory can be enabled this way — the bridge never lets a remote chat create
+arbitrary executables.
 
 ## Bundled reference plugins
 

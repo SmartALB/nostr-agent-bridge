@@ -39,7 +39,9 @@ jobs:
           test -x "$root/data/nostr-agent-bridge/examples/claude_backend.py"
           test -x "$root/data/nostr-agent-bridge/examples/claude_admin_readonly_backend.py"
           test -x "$root/data/nostr-agent-bridge/plugins/inbox-note/inbox_note.py"
+          test -f "$root/data/nostr-agent-bridge/plugins/inbox-note/plugin.json"
           test -x "$root/data/nostr-agent-bridge/plugins/service-toggle/service_toggle.py"
+          test -f "$root/data/nostr-agent-bridge/plugins/service-toggle/plugin.json"
           test -f "$root/config/nostr-agent-bridge/env"
           test "$(stat -c %a "$root/config/nostr-agent-bridge/env")" = 600
           unit="$root/config/systemd/user/nostr-agent-bridge.service"
