@@ -123,6 +123,38 @@ On failure it may exit nonzero or return `{"error":"..."}`. The bridge passes
 only `PATH`, `HOME`, `LANG`, and `LC_ALL` to this subprocess; wrappers should
 load their own provider credentials. See `examples/echo_backend.py`.
 
+### Claude Code example
+
+[`examples/claude_backend.py`](examples/claude_backend.py) is a practical
+read-only wrapper for the Claude Code CLI. It uses the official non-interactive
+JSON interface, preserves the Claude session ID as `conversation_id`, disables
+built-in and MCP tools, disables project customizations with `--safe-mode`,
+passes the untrusted prompt over standard input, rejects admin mode, and invokes
+the CLI without a shell. Organization-managed Claude Code policy may still
+apply.
+
+Authenticate Claude Code interactively first, then configure an absolute
+wrapper path:
+
+```ini
+AGENT_BACKEND=command
+AGENT_COMMAND=/absolute/path/to/nostr-agent-bridge/examples/claude_backend.py
+AGENT_WORKDIR=/absolute/safe/working/directory
+```
+
+If `claude` is not on the service `PATH`, include its absolute location:
+
+```ini
+AGENT_COMMAND=/absolute/path/to/examples/claude_backend.py --claude-bin /absolute/path/to/claude
+```
+
+This example deliberately cannot perform tool actions. Do not reuse it as
+`AGENT_ADMIN_COMMAND`. The bridge's `AGENT_TIMEOUT_SECONDS` setting is the
+single timeout authority and terminates the complete backend process group.
+Review the current
+[Claude Code CLI reference](https://docs.anthropic.com/en/docs/claude-code/cli-reference)
+before adapting its permission or tool flags.
+
 ## Admin mode
 
 Admin mode is disabled by default. Enabling it requires all of:

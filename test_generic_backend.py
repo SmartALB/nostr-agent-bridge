@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -56,6 +57,69 @@ class GenericCommandBackendTests(unittest.TestCase):
         ):
             _, _, error = nostr_bot.run_command_backend_sync("hello")
         self.assertEqual(error, "failed")
+
+    def test_timeout_kills_backend_process_group(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            child_pid_file = Path(tmp) / "child.pid"
+            script = Path(tmp) / "backend.py"
+            script.write_text(
+                textwrap.dedent(
+                    f"""
+                    import pathlib
+                    import subprocess
+                    import sys
+                    import time
+
+                    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+                    pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid), encoding="utf-8")
+                    time.sleep(30)
+                    """
+                ),
+                encoding="utf-8",
+            )
+
+            _, _, _, timed_out = nostr_bot._run_process_group(
+                [sys.executable, str(script)],
+                input_text="",
+                cwd=tmp,
+                env={
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "HOME": os.environ.get("HOME", tmp),
+                },
+                timeout=0.5,
+            )
+
+            self.assertTrue(timed_out)
+            child_pid = int(child_pid_file.read_text(encoding="utf-8"))
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                stat_file = Path(f"/proc/{child_pid}/stat")
+                if not stat_file.exists() or stat_file.read_text().split()[2] == "Z":
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("Backend child process survived the process-group timeout")
+
+    def test_configured_timeout_is_used_without_hidden_grace_period(self) -> None:
+        with (
+            patch.object(nostr_bot, "AGENT_COMMAND", sys.executable),
+            patch.object(nostr_bot, "AGENT_WORKDIR", str(Path.cwd())),
+            patch.object(nostr_bot, "AGENT_TIMEOUT_SECONDS", 37),
+            patch.object(
+                nostr_bot,
+                "_run_process_group",
+                return_value=(
+                    0,
+                    '{"response":"ok","conversation_id":null}',
+                    "",
+                    False,
+                ),
+            ) as run_process,
+        ):
+            response, _, error = nostr_bot.run_command_backend_sync("hello")
+
+        self.assertEqual((response, error), ("ok", None))
+        self.assertEqual(run_process.call_args.kwargs["timeout"], 37)
 
 
 class EarlyEnvironmentLoadingTests(unittest.TestCase):

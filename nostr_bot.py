@@ -1032,25 +1032,22 @@ def run_command_backend_sync(
         "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
     }
     try:
-        proc = subprocess.run(
+        returncode, stdout, stderr, timed_out = _run_process_group(
             args,
-            input=json.dumps(envelope),
+            input_text=json.dumps(envelope),
             cwd=AGENT_WORKDIR,
             env=child_env,
-            text=True,
-            capture_output=True,
-            timeout=AGENT_TIMEOUT_SECONDS + 15,
-            check=False,
+            timeout=AGENT_TIMEOUT_SECONDS,
         )
-    except subprocess.TimeoutExpired:
-        return "", conversation_id, f"Timed out after {AGENT_TIMEOUT_SECONDS}s."
     except OSError as exc:
         return "", conversation_id, f"Failed to start: {exc}"
+    if timed_out:
+        return "", conversation_id, f"Timed out after {AGENT_TIMEOUT_SECONDS}s."
 
-    stdout = (proc.stdout or "").strip()
-    stderr = (proc.stderr or "").strip()
-    if proc.returncode != 0:
-        return "", conversation_id, (stderr or stdout or f"Exit code {proc.returncode}")[:1000]
+    stdout = (stdout or "").strip()
+    stderr = (stderr or "").strip()
+    if returncode != 0:
+        return "", conversation_id, (stderr or stdout or f"Exit code {returncode}")[:1000]
     if not stdout:
         return "", conversation_id, "Agent command returned no response."
     try:
@@ -1069,6 +1066,37 @@ def run_command_backend_sync(
     if next_conversation is not None and not isinstance(next_conversation, str):
         return "", conversation_id, "Agent command JSON contains an invalid conversation_id."
     return response.strip(), next_conversation or conversation_id, None
+
+
+def _run_process_group(
+    args: list[str],
+    *,
+    input_text: str,
+    cwd: str,
+    env: dict[str, str],
+    timeout: float,
+) -> tuple[int, str, str, bool]:
+    """Run a backend in its own session and kill the full process group on timeout."""
+    process = subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        env=env,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(input=input_text, timeout=timeout)
+        return process.returncode, stdout, stderr, False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = process.communicate()
+        return process.returncode, stdout, stderr, True
 
 
 def run_agent_sync(
