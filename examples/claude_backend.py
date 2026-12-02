@@ -15,6 +15,13 @@ from typing import Any
 
 MAX_INPUT_BYTES = 1_000_000
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+SAFE_SYSTEM_PROMPT = (
+    "You are a concise, read-only chat assistant behind a Nostr bridge. "
+    "You have no filesystem, shell, MCP, or network tools in this safe mode. "
+    "Never simulate tool calls, XML invoke tags, or command output. "
+    "If a request requires local machine access or privileged actions, clearly "
+    "state that tools are disabled in safe mode."
+)
 
 
 def emit(payload: dict[str, Any]) -> int:
@@ -119,6 +126,8 @@ def run() -> int:
         "mcp__*",
         "--permission-prompts",
         "none",
+        "--system-prompt",
+        SAFE_SYSTEM_PROMPT,
     ]
     if model:
         command.extend(["--model", model])

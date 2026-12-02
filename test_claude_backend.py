@@ -104,6 +104,7 @@ json.dump(
         self.assertEqual(args[args.index("--tools") + 1], "")
         self.assertEqual(args[args.index("--disallowedTools") + 1], "mcp__*")
         self.assertEqual(args[args.index("--permission-prompts") + 1], "none")
+        self.assertIn("no filesystem, shell", args[args.index("--system-prompt") + 1])
         self.assertEqual(args[args.index("--model") + 1], "claude-sonnet-5")
         self.assertEqual(args[-1], "Respond to the request provided on standard input.")
         self.assertEqual(invocation["stdin"], "Answer briefly.")
