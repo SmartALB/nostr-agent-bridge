@@ -139,6 +139,6 @@ if (( enable_now )); then
 else
   echo "Installed. Next, run the interactive setup helper (or edit $config_dir/env manually):"
   echo "  $install_dir/.venv/bin/python $install_dir/init_bridge.py"
-  echo "  $install_dir/.venv/bin/python $install_dir/nostr_bot.py --send-hello"
   echo "  systemctl --user enable --now nostr-agent-bridge.service"
+  echo "  journalctl --user -u nostr-agent-bridge.service -f"
 fi

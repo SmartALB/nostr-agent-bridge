@@ -39,15 +39,19 @@ Keychat's separate Signal protocol. Keychat control packets are protocol data,
 not agent prompts, and must be ignored rather than passed to the backend.
 
 An initial bot-to-owner DM is therefore a deployment prerequisite for the
-tested Keychat setup. The alpha implementation does not yet automate this
-initial contact. A future implementation should:
+tested Keychat setup. When `NOSTR_AUTO_HELLO_ON_FIRST_START=1` (the default),
+the running daemon automates this initial contact after subscribing to incoming
+DMs:
 
-1. send only to the explicitly configured owner;
-2. run only after at least one configured relay is connected;
-3. persist successful delivery per bot/owner pair to avoid restart spam;
-4. retry only when no relay acknowledged the event;
-5. provide an explicit reset or resend operation;
-6. avoid logging the message body by default.
+1. sends only to the explicitly configured owner;
+2. runs only after at least one configured relay is connected and the DM
+   subscription is active (so immediate replies are not dropped as offline
+   backlog);
+3. persists successful delivery per bot/owner pair in `bot_state.json` to avoid
+   restart spam;
+4. retries on the next start only when no relay acknowledged the event;
+5. supports explicit manual resending via `--send-hello`;
+6. avoids logging the message body by default.
 
 This behavior is an empirical Keychat compatibility constraint and is not part
 of the NIP-17 protocol itself.

@@ -151,9 +151,21 @@ PUBLISH_DM_RELAYS = os.environ.get("NOSTR_PUBLISH_DM_RELAYS", "1").strip().lower
     "false",
     "no",
 )
+AUTO_HELLO_ON_FIRST_START = os.environ.get(
+    "NOSTR_AUTO_HELLO_ON_FIRST_START", "1"
+).strip().lower() not in (
+    "0",
+    "false",
+    "no",
+)
 UNAUTHORIZED_LOG_INTERVAL_SECONDS = 60.0
 UNAUTHORIZED_LOG_MAX_ENTRIES = 256
 NEED_ADMIN_RE = re.compile(r"\[\[NEED_ADMIN:\s*(.+?)\s*\]\]", re.S)
+
+
+def _is_relay_connected(status: object) -> bool:
+    text = str(status).upper()
+    return text == "CONNECTED" or text.endswith(".CONNECTED")
 
 
 def is_keychat_control_message(text: str) -> bool:
@@ -1473,41 +1485,86 @@ class NostrAgentBridge:
         except Exception as exc:
             log.warning("Could not fully publish profile and relay lists: %s", exc)
 
-    async def send_hello_to_owner(self, message: str | None = None) -> bool:
-        """Connect to relays, publish configured relay metadata, and send one NIP-17 hello DM."""
+    def _initial_hello_pair_key(self) -> str:
+        return f"{self.bot_hex}:{self.owner_pubkey}"
+
+    def has_sent_initial_hello(self) -> bool:
+        state = load_bot_state()
+        sent = state.get("initial_hello_sent")
+        if not isinstance(sent, dict):
+            return False
+        return bool(sent.get(self._initial_hello_pair_key()))
+
+    def mark_initial_hello_sent(self) -> None:
+        state = load_bot_state()
+        sent = state.get("initial_hello_sent")
+        updated = dict(sent) if isinstance(sent, dict) else {}
+        updated[self._initial_hello_pair_key()] = int(time.time())
+        save_bot_state({"initial_hello_sent": updated})
+
+    async def _deliver_hello_dm(self, message: str | None = None) -> bool:
+        """Send one NIP-17 hello DM over the already-connected client."""
         owner = ns.PublicKey.parse(self.owner_pubkey)
         text = (message or "").strip() or t("hello.default", bot_name=self.bot_name)
+        ok_timeout = timedelta(seconds=8)
+        rumor = (
+            ns.EventBuilder(ns.Kind(14), text)
+            .tags([ns.Tag.public_key(owner)])
+            .finalize_unsigned(self.bot_pk)
+        )
+        gw = ns.nip59_make_gift_wrap(self.keys, owner, rumor)
+        out = await asyncio.wait_for(
+            self.client.send_event(gw, ok_timeout=ok_timeout), timeout=12
+        )
+        ok_relays = [str(u) for u in out.success]
+        if ok_relays:
+            self.mark_initial_hello_sent()
+            log.info(
+                "Sent initial NIP-17 hello DM (ok=%s) to %s…",
+                ok_relays,
+                owner.to_bech32()[:16],
+            )
+            return True
+        log.error("Failed to deliver initial NIP-17 hello DM to any relay.")
+        return False
+
+    async def maybe_send_initial_hello(self) -> bool:
+        """Send one initial NIP-17 hello DM on first live start for this bot/owner pair."""
+        if self.has_sent_initial_hello():
+            return False
+        try:
+            relays_map = await self.client.relays()
+            connected = sum(
+                1 for relay in relays_map.values() if _is_relay_connected(relay.status())
+            )
+            if connected < 1:
+                log.warning("Skipping initial NIP-17 hello DM: no relay is currently connected.")
+                return False
+            return await self._deliver_hello_dm()
+        except Exception as exc:
+            log.warning("Could not send initial NIP-17 hello DM: %s", exc)
+            return False
+
+    async def _post_subscribe_startup(self) -> None:
+        if PUBLISH_NOSTR_PROFILE or PUBLISH_DM_RELAYS:
+            await self.publish_profile_and_relays()
+        if AUTO_HELLO_ON_FIRST_START:
+            await self.maybe_send_initial_hello()
+
+    async def send_hello_to_owner(self, message: str | None = None) -> bool:
+        """Connect to relays, publish configured relay metadata, and send one NIP-17 hello DM."""
         for url in self.relays:
             await self.client.add_relay(ns.RelayUrl.parse(url))
         try:
             await self.client.connect(timedelta(seconds=5))
             relays_map = await self.client.relays()
             connected = sum(
-                1 for relay in relays_map.values() if "CONNECTED" in str(relay.status()).upper()
+                1 for relay in relays_map.values() if _is_relay_connected(relay.status())
             )
             log.info("Relay status: %d/%d connected", connected, len(relays_map))
             if PUBLISH_NOSTR_PROFILE or PUBLISH_DM_RELAYS:
                 await self.publish_profile_and_relays()
-            ok_timeout = timedelta(seconds=8)
-            rumor = (
-                ns.EventBuilder(ns.Kind(14), text)
-                .tags([ns.Tag.public_key(owner)])
-                .finalize_unsigned(self.bot_pk)
-            )
-            gw = ns.nip59_make_gift_wrap(self.keys, owner, rumor)
-            out = await asyncio.wait_for(
-                self.client.send_event(gw, ok_timeout=ok_timeout), timeout=12
-            )
-            ok_relays = [str(u) for u in out.success]
-            if ok_relays:
-                log.info(
-                    "Sent initial NIP-17 hello DM (ok=%s) to %s…",
-                    ok_relays,
-                    owner.to_bech32()[:16],
-                )
-                return True
-            log.error("Failed to deliver initial NIP-17 hello DM to any relay.")
-            return False
+            return await self._deliver_hello_dm(message)
         finally:
             await self.client.shutdown()
 
@@ -2723,7 +2780,7 @@ class NostrAgentBridge:
 
         await self.client.connect(timedelta(seconds=5))
         relays_map = await self.client.relays()
-        connected = sum(1 for relay in relays_map.values() if "CONNECTED" in str(relay.status()).upper())
+        connected = sum(1 for relay in relays_map.values() if _is_relay_connected(relay.status()))
         log.info("Relay status: %d/%d connected", connected, len(relays_map))
 
         filter_nip17 = (
@@ -2747,8 +2804,8 @@ class NostrAgentBridge:
             log.info("Listening strictly for NIP-17 DMs (NIP-04 disabled)…")
         else:
             log.info("Listening for NIP-04 and NIP-17 DMs…")
-        if PUBLISH_NOSTR_PROFILE or PUBLISH_DM_RELAYS:
-            self._spawn(self.publish_profile_and_relays())
+        if PUBLISH_NOSTR_PROFILE or PUBLISH_DM_RELAYS or AUTO_HELLO_ON_FIRST_START:
+            self._spawn(self._post_subscribe_startup())
         stream = self.client.notifications()
         while not self._stop_event.is_set():
             next_task = asyncio.create_task(stream.next())

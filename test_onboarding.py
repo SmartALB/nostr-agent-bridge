@@ -18,12 +18,18 @@ import totp_util
 
 
 class FakeBotClient:
-    def __init__(self, *, send_success: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        send_success: list[str] | None = None,
+        relay_status: str = "CONNECTED",
+    ) -> None:
         self.added_relays: list[str] = []
         self.sent_events: list[ns.Event] = []
         self.connected = False
         self.shut_down = False
         self._send_success = ["wss://nos.lol"] if send_success is None else send_success
+        self._relay_status = relay_status
 
     async def add_relay(self, url: ns.RelayUrl) -> None:
         self.added_relays.append(str(url))
@@ -33,7 +39,7 @@ class FakeBotClient:
 
     async def relays(self) -> dict[str, object]:
         return {
-            url: SimpleNamespace(status=lambda: "CONNECTED")
+            url: SimpleNamespace(status=lambda s=self._relay_status: s)
             for url in self.added_relays
         }
 
@@ -62,16 +68,22 @@ class BridgeOnboardingTests(unittest.IsolatedAsyncioTestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def _make_bot(self, *, send_success: list[str] | None = None) -> tuple[nostr_bot.NostrAgentBridge, FakeBotClient]:
+    def _make_bot(
+        self,
+        *,
+        send_success: list[str] | None = None,
+        relay_status: str = "CONNECTED",
+        bot_keys: ns.Keys | None = None,
+    ) -> tuple[nostr_bot.NostrAgentBridge, FakeBotClient]:
         owner_hex = self.owner_keys.public_key().to_hex()
         bot = nostr_bot.NostrAgentBridge(
-            keys=self.bot_keys,
+            keys=bot_keys or self.bot_keys,
             allowed_pubkeys={owner_hex},
             relays=["wss://nos.lol", "wss://relay.damus.io"],
             bot_name="Test Bridge",
             owner_pubkey=owner_hex,
         )
-        fake_client = FakeBotClient(send_success=send_success)
+        fake_client = FakeBotClient(send_success=send_success, relay_status=relay_status)
         bot.client = fake_client  # type: ignore[assignment]
         return bot, fake_client
 
@@ -117,6 +129,72 @@ class BridgeOnboardingTests(unittest.IsolatedAsyncioTestCase):
             delivered = await bot.send_hello_to_owner()
         self.assertFalse(delivered)
         self.assertTrue(fake_client.shut_down)
+        self.assertFalse(bot.has_sent_initial_hello())
+
+    async def test_maybe_send_initial_hello_runs_once_per_pair_without_shutdown(self) -> None:
+        bot, fake_client = self._make_bot(send_success=["wss://nos.lol"])
+        fake_client.added_relays = ["wss://nos.lol"]
+
+        first = await bot.maybe_send_initial_hello()
+        second = await bot.maybe_send_initial_hello()
+
+        self.assertTrue(first)
+        self.assertFalse(second)
+        self.assertFalse(fake_client.shut_down)
+        self.assertEqual([ev.kind().as_u16() for ev in fake_client.sent_events], [1059])
+        self.assertTrue(bot.has_sent_initial_hello())
+
+        # A rotated bot keypair gets its own initial hello DM.
+        rotated_bot, rotated_client = self._make_bot(
+            send_success=["wss://nos.lol"],
+            bot_keys=ns.Keys.generate(),
+        )
+        rotated_client.added_relays = ["wss://nos.lol"]
+        self.assertTrue(await rotated_bot.maybe_send_initial_hello())
+        self.assertEqual([ev.kind().as_u16() for ev in rotated_client.sent_events], [1059])
+
+    async def test_maybe_send_initial_hello_skips_when_disconnected_and_retries_after_failure(self) -> None:
+        bot_offline, offline_client = self._make_bot(
+            send_success=["wss://nos.lol"],
+            relay_status="DISCONNECTED",
+        )
+        offline_client.added_relays = ["wss://nos.lol"]
+        self.assertFalse(await bot_offline.maybe_send_initial_hello())
+        self.assertEqual(offline_client.sent_events, [])
+        self.assertFalse(bot_offline.has_sent_initial_hello())
+
+        bot_fail, fail_client = self._make_bot(send_success=[])
+        fail_client.added_relays = ["wss://nos.lol"]
+        self.assertFalse(await bot_fail.maybe_send_initial_hello())
+        self.assertFalse(bot_fail.has_sent_initial_hello())
+
+        # Next attempt succeeds once a relay acknowledges delivery.
+        bot_ok, ok_client = self._make_bot(send_success=["wss://nos.lol"])
+        ok_client.added_relays = ["wss://nos.lol"]
+        self.assertTrue(await bot_ok.maybe_send_initial_hello())
+        self.assertTrue(bot_ok.has_sent_initial_hello())
+
+    async def test_post_subscribe_startup_publishes_relays_before_initial_hello(self) -> None:
+        bot, fake_client = self._make_bot(send_success=["wss://nos.lol"])
+        fake_client.added_relays = ["wss://nos.lol"]
+        with (
+            patch.object(nostr_bot, "PUBLISH_NOSTR_PROFILE", False),
+            patch.object(nostr_bot, "PUBLISH_DM_RELAYS", True),
+            patch.object(nostr_bot, "AUTO_HELLO_ON_FIRST_START", True),
+        ):
+            await bot._post_subscribe_startup()
+        self.assertEqual([ev.kind().as_u16() for ev in fake_client.sent_events], [10050, 1059])
+
+    async def test_post_subscribe_startup_respects_auto_hello_disabled(self) -> None:
+        bot, fake_client = self._make_bot(send_success=["wss://nos.lol"])
+        fake_client.added_relays = ["wss://nos.lol"]
+        with (
+            patch.object(nostr_bot, "PUBLISH_NOSTR_PROFILE", False),
+            patch.object(nostr_bot, "PUBLISH_DM_RELAYS", True),
+            patch.object(nostr_bot, "AUTO_HELLO_ON_FIRST_START", False),
+        ):
+            await bot._post_subscribe_startup()
+        self.assertEqual([ev.kind().as_u16() for ev in fake_client.sent_events], [10050])
 
     async def test_send_notification_delivers_nip17_without_republishing_relays(self) -> None:
         bot, fake_client = self._make_bot(send_success=["wss://nos.lol"])
@@ -287,6 +365,7 @@ class InitBridgeTests(unittest.TestCase):
         env_text = env_path.read_text(encoding="utf-8")
         self.assertIn(f"NOSTR_OWNER_PUBKEY={self.owner_npub}", env_text)
         self.assertIn("NOSTR_PUBLISH_DM_RELAYS=1", env_text)
+        self.assertIn("NOSTR_AUTO_HELLO_ON_FIRST_START=1", env_text)
         self.assertIn("NOSTR_PUBLISH_PROFILE=0", env_text)
         self.assertIn(f"{install_dir}/examples/claude_backend.py --claude-bin /usr/local/bin/claude", env_text)
 

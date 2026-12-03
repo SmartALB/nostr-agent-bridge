@@ -278,6 +278,7 @@ def build_env_text(
         f"NOSTR_BOT_NAME={safe_name}\n"
         f"NOSTR_LANGUAGE={language}\n"
         "NOSTR_PUBLISH_DM_RELAYS=1\n"
+        "NOSTR_AUTO_HELLO_ON_FIRST_START=1\n"
         "NOSTR_PUBLISH_PROFILE=0\n"
         "NOSTR_LOG_MESSAGE_CONTENT=0\n"
         "\n"
@@ -736,13 +737,13 @@ def main(argv: list[str] | None = None) -> int:
     print("Next steps:")
     if preset == "manual" and explicit_command is None:
         print(f"  1. Edit AGENT_COMMAND in {env_path}")
-    print(f"  - Send an initial hello DM (recommended for Keychat & quick testing):")
-    print(f"      {venv_py} {bot_script} --send-hello")
-    print("  - Start for a test (no autostart):")
+    print("  - Start for a test (no autostart; sends the initial hello DM once listening):")
     print("      systemctl --user start nostr-agent-bridge.service")
     print("  - Or explicitly enable autostart:")
     print("      systemctl --user enable --now nostr-agent-bridge.service")
     print("      journalctl --user -u nostr-agent-bridge.service -f")
+    print("  - Optional: re-send the hello DM manually while the service is running:")
+    print(f"      {venv_py} {bot_script} --send-hello")
     return 0
 
 

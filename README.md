@@ -111,8 +111,11 @@ NIP-17 chat message, and the conversation may not become usable by this bridge.
 
 Treat an initial bot-to-owner NIP-17 DM as a deployment requirement when using
 Keychat. The bridge does not implement Keychat's separate Signal protocol, and
-Signal control packets must not be forwarded to the agent backend. You can send
-that initial NIP-17 greeting once with `--send-hello`:
+Signal control packets must not be forwarded to the agent backend. By default
+(`NOSTR_AUTO_HELLO_ON_FIRST_START=1`), the running service sends that initial
+NIP-17 greeting automatically once it is connected and actively listening for
+replies (persisted per bot/owner pair so restarts do not spam). You can also
+re-send it manually at any time while the service is running with `--send-hello`:
 
 ```bash
 ~/.local/share/nostr-agent-bridge/.venv/bin/python \
@@ -138,8 +141,6 @@ cd nostr-agent-bridge
 ./install.sh
 ~/.local/share/nostr-agent-bridge/.venv/bin/python \
   ~/.local/share/nostr-agent-bridge/init_bridge.py
-~/.local/share/nostr-agent-bridge/.venv/bin/python \
-  ~/.local/share/nostr-agent-bridge/nostr_bot.py --send-hello
 systemctl --user enable --now nostr-agent-bridge.service
 journalctl --user -u nostr-agent-bridge.service -f
 ```

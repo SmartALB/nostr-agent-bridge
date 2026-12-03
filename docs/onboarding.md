@@ -90,15 +90,18 @@ wrapper files and executable permissions before writing configuration.
 NIP-17 encrypts Nostr messages in transit. A cloud-backed AI CLI still sends
 the message content to its AI provider for processing.
 
-Configuration does not itself start the bridge or enable autostart. Send the
-first regular NIP-17 message from the bot when using Keychat, then start the
-service for a test without enabling it:
+Configuration does not itself start the bridge or enable autostart. Start the
+service for a test without enabling it — once connected and listening, it
+automatically sends the initial NIP-17 hello DM to the owner (required for
+Keychat) so any immediate reply is processed right away:
 
 ```sh
-~/.local/share/nostr-agent-bridge/.venv/bin/python \
-  ~/.local/share/nostr-agent-bridge/nostr_bot.py --send-hello
 systemctl --user start nostr-agent-bridge.service
+journalctl --user -u nostr-agent-bridge.service -f
 ```
+
+To re-send the greeting manually later (while the service is running), run
+`nostr_bot.py --send-hello`.
 
 Do not use `--force` merely to change access levels: the current setup helper
 regenerates the bot identity when overwriting an existing configuration.
