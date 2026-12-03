@@ -1,91 +1,89 @@
-# Antigravity: detected, execution gated
+# Antigravity (`agy`) backend
 
 ## Status
 
-Antigravity (`agy`) is included in interactive backend discovery. The new
-`--preset agy` is a **reserved, fail-closed preset, not an operational AI
-backend**. It refuses to generate keys or write configuration until a reviewed
-execution profile exists. It never silently falls back to another provider or
-the legacy `AGENT_BACKEND=agy` transport.
+Antigravity (`agy`) is supported as an operational command backend via
+`--preset agy` in `init_bridge.py`, with two access modes:
 
-The CLI inspected locally was **1.5.22**. Its help supports version reporting,
-settings overrides, sandboxing and structured stdin. These flags alone do not
-prove authentication, customization isolation or effective sandbox enforcement.
-There is deliberately no “accept risk” switch that marks the new preset ready.
+- **`--mode safe`** (default): Chat only via [`examples/agy_backend.py`](../examples/agy_backend.py).
+  Runs `agy` with `--input-format stream-json --output-format stream-json`,
+  `--disable-slash-commands`, `--sandbox`, and an inline `--settings` profile
+  that sets `toolPermission: "strict"`, `allowNonWorkspaceAccess: false`, and
+  wildcard `permissions.deny` rules covering `read_file(*)`, `write_file(*)`,
+  `command(*)`, `unsandboxed(*)`, `read_url(*)`, `execute_url(*)`,
+  `download_url(*)`, and `mcp(*)`.
+- **`--mode safe+actions`**: Keeps normal chat in the strict-deny profile above
+  and wires [`examples/agy_actions_backend.py`](../examples/agy_actions_backend.py)
+  with the shared deterministic executor (`examples/action_executor.py`) for
+  one-task TOTP-approved scoped workspace file operations (`list_files`,
+  `read_file`, `write_file`) and allowlisted user services (`--allow-service`).
 
-## What was verified
+## Setup
 
-- `agy --version` and `agy --help` are usable for model-free discovery.
-- Structured stdin is documented: `--input-format stream-json` with
-  `--output-format stream-json`, using a `user` event containing `message.content`.
-  The new adapter never places DM text in process arguments.
-- The published CLI command list and local help provide no dedicated verified
-  authentication-status contract. Authentication is reported as **unverified**;
-  cached token files are not inspected, and model requests are not used as probes.
-- `--settings` is a session override, not documented proof that inherited hooks,
-  plugins, MCP servers, workspace selection and project customizations are absent.
-- The official reference explicitly says that in 1.4.4+ `--sandbox` may have no
-  effect if sandboxing is unavailable. Flag presence is not an enforcement check.
-- Headless requests may default to `auto`; `accept-edits` and generic sandboxing
-  must not be presented as tool-free or read-only chat.
-
-## Adapter and diagnostics
-
-The installer already installs every `examples/*.py` wrapper. From the source
-checkout, inspect capabilities without a model request:
+Authenticate Antigravity interactively once (`agy`), then run:
 
 ```sh
-python examples/agy_backend.py --diagnose
-python examples/agy_backend.py --check
+# Chat only (strict permission deny profile + sandbox):
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/init_bridge.py \
+  --owner YOUR_NPUB --preset agy --mode safe
+
+# Chat + TOTP-approved workspace/service actions:
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/init_bridge.py \
+  --owner YOUR_NPUB --preset agy --mode safe+actions \
+  --admin-dir /path/to/dedicated/workspace
 ```
 
-Both currently exit with status **2**. `--diagnose` prints a sanitized JSON report
-with version, installed path, stdin capabilities and the blocking reason.
-`--check` prints the reason to stderr. Only help/version commands are executed,
-with bounded timeouts, stdin closed, no shell and only `PATH`, `HOME`, `LANG` and
-`LC_ALL` inherited. CLI output and account details are not echoed.
+You can also select **Antigravity** interactively when running `init_bridge.py`
+without `--preset`.
 
-Normal adapter invocation returns a JSON error **without reading or forwarding
-the message and without starting the CLI**. There is intentionally no dormant
-model-execution path justified only by a matching version or help flag.
+## Preflight & diagnostics
 
-## Access selection
+Both checks are model-free (they run `agy --version`, `agy --help`, and
+`agy models` to verify CLI options and live authentication without invoking a
+model or printing raw CLI output):
 
-The UI uses the same labels as Claude/Codex:
+```sh
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/examples/agy_backend.py --check
 
-1. **Without admin capabilities** — currently unavailable because the normal
-   execution profile is not verified.
-2. **With TOTP-approved additional permissions** — currently unavailable because
-   no restricted admin profile is verified.
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/examples/agy_backend.py --diagnose
+```
 
-Neither selection grants permissions or writes configuration.
+Pass `--check-admin-actions` to also verify `--json-schema` support required by
+`safe+actions`.
 
-## Existing deployments
+## Security model & nuances
 
-The old `AGENT_BACKEND=agy` implementation and existing settings/state are
-unchanged. It remains a legacy compatibility option; it is **not hardened by
-the new gated adapter**. In particular, its existing environment inheritance
-and argv-based prompt handling remain legacy limitations.
+- **No argv prompt exposure:** Untrusted DM text is always passed on standard
+  input as a `stream-json` `user` event, never on process arguments.
+- **Strict permission deny profile:** Every invocation passes `--settings` with
+  `toolPermission: "strict"` and explicit wildcard `deny` rules for file,
+  command, URL, and MCP actions (`Deny > Ask > Allow` in Antigravity's
+  permission engine).
+- **Minimal subprocess environment:** Only `PATH`, `HOME`, `LANG`, and `LC_ALL`
+  are forwarded; Nostr/TOTP secrets are never exposed to `agy`.
+- **Nuance compared to Claude `--safe-mode --tools ""`:** Antigravity's
+  `--settings` is a session override and does not strip non-permissioned
+  built-in capabilities or inherited user hooks/skills the way Claude's
+  `--safe-mode --tools ""` does. Run the bridge as an unprivileged user and keep
+  sensitive credentials out of the agent's workspace.
+- **TOTP actions:** In `safe+actions` mode, `agy` only generates a structured
+  JSON plan (`--json-schema`); the actual file/service operations are validated
+  and executed deterministically by `examples/action_executor.py` after fresh
+  owner TOTP approval.
 
-No automatic migration, login, package update, service restart or live model
-test is performed.
+## Legacy compatibility backend
 
-## Requirements before enabling execution
-
-A future implementation needs a verified authentication probe and a reviewed
-normal-access boundary that accounts for inherited settings, hooks, MCP,
-plugins, workspace/project selection and sandbox failure. Once those controls
-are verified, Antigravity can plug directly into the same shared deterministic
-plan-then-execute contract (`examples/action_executor.py`) already used by
-Claude (`safe+actions`) and Codex (`readonly+actions`) via `agy`'s
-`--input-format stream-json`, `--output-format stream-json`, and
-`--json-schema` flags, retaining per-task TOTP approval. If the installed CLI
-cannot provide these controls, a separately designed OS/container isolation
-boundary is needed.
+The legacy `AGENT_BACKEND=agy` implementation in `nostr_bot.py` remains
+unchanged for existing deployments, but new setups should use `--preset agy`
+(`AGENT_BACKEND=command` with `examples/agy_backend.py`).
 
 ## References
 
 - [Official CLI reference](https://antigravity.google/docs/cli/reference/)
 - [Official headless mode and stdin protocol](https://antigravity.google/docs/cli/headless/)
-- [CLI permissions](https://antigravity.google/docs/cli/permissions/)
+- [CLI permissions](https://antigravity.google/docs/permissions/)
 - [Settings](https://antigravity.google/docs/settings/)

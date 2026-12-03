@@ -23,10 +23,9 @@ model usage. A manual wrapper is an explicit operator-managed alternative.
 The setup cannot infer the security policy or authentication of a custom
 wrapper.
 
-Antigravity is also detected, but its new adapter is currently **execution
-gated**, not an operational backend. Neither normal nor admin execution is
-enabled without a verified security profile. See [Antigravity](antigravity.md)
-for the locally checked CLI capabilities, blockers and model-free diagnostics.
+Antigravity (`agy`) is also supported via `--preset agy` (`safe` and
+`safe+actions`). See [Antigravity](antigravity.md) for its strict-deny
+permission profile, `agy models` preflight check, and nuances.
 
 No automatic login, package installation, or billable model request is part of
 backend discovery. CLI help, version and authentication-status commands may
@@ -52,6 +51,8 @@ Claude also retains a third legacy read-only-only option (`safe+admin-ro`).
 | Claude | `safe+admin-ro` | Tool-free chat plus one-task TOTP-approved reads in an explicitly selected directory |
 | Codex | `readonly` | Read-only CLI sandbox; **not** tool-free |
 | Codex | `readonly+actions` | Read-only chat plus one-task TOTP-approved scoped file (`list_files`, `read_file`, `write_file`) and allowlisted user-service actions |
+| Antigravity | `safe` | Chat only with strict permission deny rules (`read_file(*)`, `write_file(*)`, `command(*)`, `mcp(*)`, URLs) + `--sandbox` |
+| Antigravity | `safe+actions` | Strict-deny chat plus one-task TOTP-approved scoped file (`list_files`, `read_file`, `write_file`) and allowlisted user-service actions |
 | Echo | `safe` | Transport test only; no admin wrapper |
 | Manual | `safe` | Bridge admin flow disabled; actual normal-backend permissions are the operator's responsibility |
 

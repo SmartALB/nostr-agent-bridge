@@ -147,7 +147,7 @@ journalctl --user -u nostr-agent-bridge.service -f
 
 `init_bridge.py` generates a dedicated bot keypair, prints only the bot's `npub`
 (never the `nsec`), and writes `env` and `model-routing.json` with mode `0600`
-for a `claude`, `codex`, `echo`, or `manual` preset. With `--preset claude`, you can
+for a `claude`, `codex`, `agy`, `echo`, or `manual` preset. With `--preset claude`, you can
 choose between:
 
 - `--mode safe` (default): tool-free chat only (`NOSTR_ENABLE_ADMIN=0`);
@@ -177,8 +177,8 @@ plans and executes scoped file/user-service operations. Services execute as the
 actual user, not in an isolation sandbox. Existing installs gain no action
 rights automatically. See [docs/onboarding.md](docs/onboarding.md) for interactive backend discovery
 and access levels, [docs/codex.md](docs/codex.md) for Codex permissions and
-configuration, and [docs/antigravity.md](docs/antigravity.md) for the gated
-Antigravity (`agy`) adapter status.
+configuration, and [docs/antigravity.md](docs/antigravity.md) for the
+Antigravity (`agy`) backend (`safe` and `safe+actions`).
 
 For an existing custom backend wrapper, bind it directly during setup:
 
