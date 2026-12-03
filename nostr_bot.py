@@ -1741,7 +1741,7 @@ class NostrAgentBridge:
             else:
                 await self.send_reply(sender, f"🤔 One moment… ({first_label})", protocol)
 
-            conv_id: str | None = user_state.get("conversation_id") or None
+            conv_id: str | None = None if admin_mode else (user_state.get("conversation_id") or None)
             response, new_conv_id, err = "", conv_id, None
             is_perm_denied = False
             used_label = first_label
@@ -1915,7 +1915,7 @@ class NostrAgentBridge:
                 response = f"⚠️ {' · '.join(fallback_notes)} → {used_label}\n\n{response}"
             model_footer = f"\n\n— 🧠 {used_label}"
 
-            if new_conv_id and new_conv_id != conv_id:
+            if not admin_mode and new_conv_id and new_conv_id != conv_id:
                 save_sender_ai_state(
                     sender_hex, {"conversation_id": new_conv_id}
                 )

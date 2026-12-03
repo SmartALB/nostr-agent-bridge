@@ -97,3 +97,28 @@ class NaturalActionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[[NEED_ADMIN", nostr_bot.command_backend_prompt("task", False, "id"))
         with patch.object(nostr_bot, "ADMIN_ENABLED", False):
             self.assertNotIn("[[NEED_ADMIN", nostr_bot.command_backend_prompt("task", False, "id"))
+
+    async def test_admin_turn_never_receives_or_overwrites_chat_conversation_id(self):
+        with patch.object(nostr_bot, "run_agent_sync") as run:
+            run.return_value = (
+                "Ich werde das Verzeichnis auflisten.\n[[NEED_ADMIN: List .]]",
+                "chat-conv-123",
+                None,
+            )
+            await self.bot.handle_command(self.sender, "Liste den Workspace auf.", "nip17", request_id="task-1")
+            self.assertEqual(
+                nostr_bot.sender_ai_state(nostr_bot.load_bot_state(), self.sender.to_hex()).get("conversation_id"),
+                "chat-conv-123",
+            )
+
+            run.return_value = ("List .: (empty)", "admin-conv-999", None)
+            with patch.object(nostr_bot, "verify_totp", return_value=(True, 12345)):
+                await self.bot.handle_command(self.sender, "123456", "nip17", request_id="code-1")
+
+            self.assertEqual(run.call_count, 2)
+            self.assertTrue(run.call_args.kwargs["admin_mode"])
+            self.assertIsNone(run.call_args.args[1])
+            self.assertEqual(
+                nostr_bot.sender_ai_state(nostr_bot.load_bot_state(), self.sender.to_hex()).get("conversation_id"),
+                "chat-conv-123",
+            )
