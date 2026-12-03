@@ -27,6 +27,9 @@ class BackendSelectionTests(unittest.TestCase):
         self.wrapper = self.root / "custom-wrapper"
         self.wrapper.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
         self.wrapper.chmod(0o700)
+        isatty_patch = patch("sys.stdin.isatty", return_value=False)
+        isatty_patch.start()
+        self.addCleanup(isatty_patch.stop)
 
     def invoke(self, args):
         stdout, stderr = io.StringIO(), io.StringIO()

@@ -176,8 +176,14 @@ def resolve_agent_command(
     install_dir: Path,
     claude_bin: str | None,
     codex_bin: str | None = None,
+    agy_bin: str | None = None,
 ) -> str:
     examples_dir = install_dir / "examples"
+    if preset == "agy":
+        candidate = str(Path(agy_bin).expanduser()) if agy_bin else "agy"
+        located = shutil.which(candidate)
+        return shlex.join([str(examples_dir / "agy_backend.py"), "--agy-bin",
+                           os.path.abspath(located) if located else candidate])
     if preset == "codex":
         candidate = str(Path(codex_bin).expanduser()) if codex_bin else "codex"
         located = shutil.which(candidate)
@@ -189,7 +195,9 @@ def resolve_agent_command(
     if preset == "claude":
         wrapper = examples_dir / "claude_backend.py"
         parts = [str(wrapper)]
-        resolved_claude = claude_bin or shutil.which("claude")
+        candidate = str(Path(claude_bin).expanduser()) if claude_bin else "claude"
+        located = shutil.which(candidate)
+        resolved_claude = os.path.abspath(located) if located else claude_bin
         if resolved_claude:
             parts.extend(["--claude-bin", resolved_claude])
         return " ".join(shlex.quote(part) for part in parts)
@@ -290,6 +298,91 @@ def prompt_value(label: str, default: str | None = None) -> str:
     return answer if answer else (default or "")
 
 
+def probe_backend(preset: str, install_dir: Path, binary: str | None, *,
+                  admin_readonly: bool = False) -> dict[str, Any]:
+    """Probe only supported CLIs, never arbitrary manual wrappers or a model."""
+    candidate = str(Path(binary).expanduser()) if binary else preset
+    located = shutil.which(candidate)
+    if not located:
+        return {"ready": False, "binary": None, "status": "not installed / executable not found"}
+    located = os.path.abspath(located)
+    wrapper = install_dir / "examples" / f"{preset}_backend.py"
+    if not wrapper.is_file() or not os.access(wrapper, os.X_OK):
+        return {"ready": False, "binary": located, "status": "backend wrapper missing or not executable; run ./install.sh"}
+    if admin_readonly:
+        admin_wrapper = install_dir / "examples" / "claude_admin_readonly_backend.py"
+        if not admin_wrapper.is_file() or not os.access(admin_wrapper, os.X_OK):
+            return {"ready": False, "binary": located,
+                    "status": "read-only admin wrapper missing or not executable; run ./install.sh"}
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "LC_ALL") if key in os.environ}
+    try:
+        command = [sys.executable, str(wrapper), f"--{preset}-bin", located, "--check"]
+        if admin_readonly:
+            command.append("--check-admin-readonly")
+        result = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=50, env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"ready": False, "binary": located, "status": "availability check failed or timed out"}
+    # Do not echo arbitrary subprocess output (which may contain credentials).
+    if result.returncode or preset == "agy":
+        detail = result.stderr if isinstance(result.stderr, str) else ""
+        status = ("installed; execution blocked (auth/permission isolation unverified); see docs/antigravity.md"
+                  if preset == "agy" else
+                  "not authenticated; log in with the CLI first"
+                  if "not authenticated" in detail else
+                  "incompatible CLI / readiness check failed; run wrapper --check")
+        return {"ready": False, "binary": located, "status": status}
+    return {"ready": True, "binary": located, "status": "ready (CLI options and login checked)"}
+
+
+def discover_backends(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
+    print("Checking installed backends (no model requests)...")
+    return {preset: probe_backend(preset, args.install_dir, getattr(args, f"{preset}_bin"))
+            for preset in ("claude", "codex", "agy")}
+
+
+def select_backend(backends: dict[str, dict[str, Any]]) -> str:
+    for number, (preset, label) in enumerate(
+        (("claude", "Claude Code"), ("codex", "Codex CLI"), ("agy", "Antigravity")), 1
+    ):
+        info = backends[preset]
+        print(f"  {number}. {label}: {info['status']}")
+    print("  4. Echo: transport test only; no AI account or model usage")
+    print("  5. Manual: your own wrapper; permissions/authentication not checked")
+    default = next((name for name in ("claude", "codex") if backends[name]["ready"]), "echo")
+    choice = prompt_value("Backend (number or claude/codex/agy/echo/manual)", default).lower()
+    return {"1": "claude", "2": "codex", "3": "agy", "4": "echo", "5": "manual"}.get(choice, choice)
+
+
+def select_access_mode(preset: str) -> str:
+    print("Choose access level:")
+    print("  1. Without admin capabilities [default]")
+    if preset == "agy":
+        print("     Unavailable: no verified authentication/permission isolation profile.")
+        modes = ("safe", "safe+admin-ro")
+    elif preset == "claude":
+        print("     Chat only: no filesystem, shell or MCP tools.")
+        modes = ("safe", "safe+admin-ro")
+    else:
+        print("     Read-only sandbox: NOT tool-free; local reads may be possible.")
+        modes = ("readonly", "readonly+actions")
+    print("  2. With TOTP-approved additional permissions")
+    if preset == "agy":
+        print("     Unavailable: no verified restricted admin profile; no permissions granted.")
+    elif preset == "claude":
+        print("     Above + read-only inspection of a chosen directory after TOTP approval.")
+        print("     No file changes, shell commands or service actions.")
+    else:
+        print("     Above + scoped workspace file changes and allowlisted user-service actions.")
+        print("     Each action task requires TOTP approval; services run as your actual user,")
+        print("     not inside an isolation sandbox.")
+    print("Admin capabilities are opt-in, approved per task, and do not grant root access.")
+    choice = prompt_value("Access level (1/2; existing CLI mode names also accepted)", "1").lower()
+    return {"1": modes[0], "2": modes[1]}.get(choice, choice)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     default_install, default_config, default_state = default_xdg_dirs()
     parser = argparse.ArgumentParser(
@@ -301,7 +394,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--preset",
-        choices=("claude", "codex", "echo", "manual"),
+        choices=("claude", "codex", "agy", "echo", "manual"),
         help="Backend preset; codex requires explicit --mode readonly or readonly+actions.",
     )
     parser.add_argument(
@@ -324,6 +417,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--language", default="en", help="Chat reply language code (e.g. en, de; default: en).")
     parser.add_argument("--claude-bin", help="Absolute path to the claude binary (used with --preset claude).")
     parser.add_argument("--codex-bin", help="Codex CLI executable (used with --preset codex).")
+    parser.add_argument("--agy-bin", help="Antigravity CLI executable (used with --preset agy; currently gated).")
     parser.add_argument("--allow-service", action="append", default=[],
                         help="Exact NAME.service allowed for Codex actions (repeatable; no wildcards).")
     parser.add_argument(
@@ -370,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    interactive = sys.stdin.isatty() and not (args.owner and args.preset)
+    interactive = sys.stdin.isatty()
 
     owner_raw = args.owner
     if not owner_raw:
@@ -385,17 +479,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     preset = args.preset
+    backends = {}
     if not preset:
-        if sys.stdin.isatty():
-            preset = prompt_value("Backend preset (claude / codex / echo / manual)", "claude").lower()
+        if interactive:
+            backends = discover_backends(args)
+            preset = select_backend(backends)
         else:
             preset = "echo"
-    if preset == "codex" and args.mode is None and sys.stdin.isatty():
-        args.mode = prompt_value("Codex mode (readonly / readonly+actions; neither is tool-free)", "readonly").lower()
+    if preset == "codex" and args.mode is None and interactive:
+        args.mode = select_access_mode(preset)
     if preset == "codex" and args.mode not in {"readonly", "readonly+actions"}:
         print(CODEX_SAFE_MODE_ERROR, file=sys.stderr)
         return 2
-    if preset not in {"claude", "codex", "echo", "manual"}:
+    if preset not in {"claude", "codex", "agy", "echo", "manual"}:
         print(f"Unsupported preset: {preset}", file=sys.stderr)
         return 2
     if explicit_command is not None and preset != "manual":
@@ -404,12 +500,16 @@ def main(argv: list[str] | None = None) -> int:
 
     mode = args.mode
     if not mode:
-        if preset == "claude" and interactive:
-            mode = prompt_value("Mode (safe / safe+admin-ro)", "safe").lower()
+        if preset in {"claude", "agy"} and interactive:
+            mode = select_access_mode(preset)
         else:
             mode = "safe"
     if mode not in {"safe", "safe+admin-ro", "readonly", "readonly+actions"}:
         print(f"Unsupported mode: {mode}", file=sys.stderr)
+        return 2
+    if preset == "agy" and mode != "safe":
+        print("Antigravity admin access is unavailable: no verified restricted profile. No configuration written.",
+              file=sys.stderr)
         return 2
     if mode == "safe+admin-ro" and preset != "claude":
         print("--mode safe+admin-ro is currently only supported with --preset claude.", file=sys.stderr)
@@ -420,6 +520,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.allow_service and mode != "readonly+actions":
         print("--allow-service requires --preset codex --mode readonly+actions.", file=sys.stderr)
         return 2
+    if (interactive and preset in {"claude", "codex"}) or preset == "agy":
+        info = backends.get(preset)
+        if info is None:
+            info = probe_backend(preset, args.install_dir, getattr(args, f"{preset}_bin"))
+        if info["ready"] and mode == "safe+admin-ro":
+            info = probe_backend(preset, args.install_dir, info["binary"], admin_readonly=True)
+        if not info["ready"]:
+            print(f"{preset}: {info['status']}. No configuration written.", file=sys.stderr)
+            return 2
+        if preset == "agy":
+            # Defense in depth: no future/mock probe result may silently enable
+            # an execution profile that has not been implemented and reviewed.
+            print("Antigravity execution is not yet verified. See docs/antigravity.md. No configuration written.",
+                  file=sys.stderr)
+            return 2
+        setattr(args, f"{preset}_bin", info["binary"])
+    if interactive:
+        print(f"Selected backend: {preset}; access level: {mode}.")
+        if preset == "manual":
+            print("Manual wrapper permissions are operator-managed; bridge admin approval is disabled.")
+        if preset in {"claude", "codex"}:
+            print("Nostr encrypts transport; cloud-backed CLIs send chat contents to their AI provider.")
     if preset == "codex":
         raw_command = resolve_agent_command(preset, args.install_dir, None, args.codex_bin)
         try:
@@ -539,7 +661,8 @@ def main(argv: list[str] | None = None) -> int:
     bot_npub = keys.public_key().to_bech32()
     bot_nsec = keys.secret_key().to_bech32()
 
-    agent_command = explicit_command or resolve_agent_command(preset, args.install_dir, args.claude_bin, args.codex_bin)
+    agent_command = explicit_command or resolve_agent_command(
+        preset, args.install_dir, args.claude_bin, args.codex_bin, args.agy_bin)
     admin_command = ""
     totp_secret = ""
     otpauth_uri = ""
@@ -615,7 +738,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  1. Edit AGENT_COMMAND in {env_path}")
     print(f"  - Send an initial hello DM (recommended for Keychat & quick testing):")
     print(f"      {venv_py} {bot_script} --send-hello")
-    print("  - Start the background service:")
+    print("  - Start for a test (no autostart):")
+    print("      systemctl --user start nostr-agent-bridge.service")
+    print("  - Or explicitly enable autostart:")
     print("      systemctl --user enable --now nostr-agent-bridge.service")
     print("      journalctl --user -u nostr-agent-bridge.service -f")
     return 0

@@ -168,8 +168,10 @@ Then ask naturally in chat; **no `!admin` command is required**. The bridge
 shows the stored task and waits for a fresh TOTP code before an action wrapper
 plans and executes scoped file/user-service operations. Services execute as the
 actual user, not in an isolation sandbox. Existing installs gain no action
-rights automatically. See [docs/codex.md](docs/codex.md) for permissions,
-configuration and ephemeral conversation behavior.
+rights automatically. See [docs/onboarding.md](docs/onboarding.md) for interactive backend discovery
+and access levels, [docs/codex.md](docs/codex.md) for Codex permissions and
+configuration, and [docs/antigravity.md](docs/antigravity.md) for the gated
+Antigravity (`agy`) adapter status.
 
 For an existing custom backend wrapper, bind it directly during setup:
 
@@ -422,6 +424,7 @@ or deployment-specific identifiers.
 If you find this project useful, sats and Nostr zaps are always appreciated:
 
 - **Lightning / BIP-353:** `₿kiwiappeal50@phoenixwallet.me`
+- **Nostr:** [`npub1lg7fsn24xm47yx7yr7xl2wgwjw2wcn06daxtverq068dtgwkd98sf6ge63`](https://njump.me/npub1lg7fsn24xm47yx7yr7xl2wgwjw2wcn06daxtverq068dtgwkd98sf6ge63)
 
 ## License
 

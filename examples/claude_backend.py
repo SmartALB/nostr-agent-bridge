@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import uuid
@@ -14,6 +17,49 @@ from typing import Any
 
 
 MAX_INPUT_BYTES = 1_000_000
+REQUIRED_FLAGS = (
+    "--safe-mode", "--disable-slash-commands", "--tools", "--disallowedTools",
+    "--permission-prompts", "--system-prompt", "--output-format", "--resume", "--model",
+)
+
+
+def backend_environment() -> dict[str, str]:
+    return {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "LC_ALL") if key in os.environ}
+
+
+def check_backend(binary: str, *, admin_readonly: bool = False) -> str:
+    """Check capabilities and authentication without sending a model request."""
+    located = shutil.which(str(Path(binary).expanduser()))
+    if not located or not Path(located).is_file():
+        raise ValueError("Claude executable not found.")
+    resolved = os.path.abspath(located)
+    options = dict(stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                   env=backend_environment(), timeout=15)
+    try:
+        help_result = subprocess.run([resolved, "--help"], **options)
+        required_flags = REQUIRED_FLAGS + (("--allowedTools", "--add-dir") if admin_readonly else ())
+        if help_result.returncode or any(
+            not re.search(re.escape(flag) + r"(?=[\s,=]|$)", help_result.stdout)
+            for flag in required_flags
+        ):
+            raise ValueError("Claude CLI lacks required safe-mode wrapper options.")
+        version = subprocess.run([resolved, "--version"], **options)
+        if version.returncode or not version.stdout.strip():
+            raise ValueError("Could not check Claude CLI version.")
+        login = subprocess.run([resolved, "auth", "status", "--json"], **options)
+        try:
+            status = json.loads(login.stdout)
+        except (ValueError, TypeError):
+            raise ValueError("Claude CLI returned an invalid authentication status.") from None
+        if not isinstance(status, dict) or type(status.get("loggedIn")) is not bool:
+            raise ValueError("Claude CLI returned an invalid authentication status.")
+        if login.returncode or status["loggedIn"] is not True:
+            raise ValueError("Claude is not authenticated. Run claude auth login first.")
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("Could not check Claude CLI availability/authentication.") from None
+    return resolved
+
+
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 SAFE_SYSTEM_PROMPT = (
     "You are a concise, read-only chat assistant behind a Nostr bridge. "
@@ -95,7 +141,20 @@ def parse_result(stdout: str, stderr: str, returncode: int) -> dict[str, Any]:
 def run() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--claude-bin", default="claude")
+    parser.add_argument("--check", action="store_true",
+                        help="Check CLI options and login without invoking a model.")
+    parser.add_argument("--check-admin-readonly", action="store_true",
+                        help="Also check CLI options required for scoped read-only admin access.")
     args = parser.parse_args()
+    if args.check or args.check_admin_readonly:
+        try:
+            check_backend(args.claude_bin, admin_readonly=args.check_admin_readonly)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print("Claude CLI ready (tool-free chat; scoped read-only admin options checked)."
+              if args.check_admin_readonly else "Claude CLI ready (tool-free safe mode).")
+        return 0
 
     try:
         request = read_request()

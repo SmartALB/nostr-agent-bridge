@@ -1,0 +1,104 @@
+# Backend discovery and access levels
+
+Run the setup helper in a terminal after installation:
+
+```sh
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/init_bridge.py
+```
+
+Setup should be run as the same unprivileged user that will run the bridge.
+CLI authentication must already have been completed interactively.
+
+## Backend selection
+
+The interactive setup checks supported CLI backends without invoking a model.
+An installed CLI is not necessarily ready: its required options and login must
+also be available. Detection uses the current user's `PATH`, or the explicit
+`--claude-bin` / `--codex-bin` override. The selected CLI's absolute executable
+path is stored in the wrapper command for use by the user service.
+
+Echo is a transport-only test backend; it requires neither an AI account nor
+model usage. A manual wrapper is an explicit operator-managed alternative.
+The setup cannot infer the security policy or authentication of a custom
+wrapper.
+
+Antigravity is also detected, but its new adapter is currently **execution
+gated**, not an operational backend. Neither normal nor admin execution is
+enabled without a verified security profile. See [Antigravity](antigravity.md)
+for the locally checked CLI capabilities, blockers and model-free diagnostics.
+
+No automatic login, package installation, or billable model request is part of
+backend discovery. CLI help, version and authentication-status commands may
+still perform the CLI's own initialization or network checks.
+
+## Access levels
+
+Access is selected after the backend, because backend capabilities differ:
+
+Both CLI backends present the same two choices:
+
+1. **Without admin capabilities** (default).
+2. **With TOTP-approved additional permissions**.
+
+The descriptions below those choices explain the actual backend-specific
+permissions. The second choice does not imply the same capabilities for both
+providers. The internal CLI mode names remain unchanged for scripted setup.
+
+| Backend | Mode | Meaning |
+| --- | --- | --- |
+| Claude | `safe` | Tool-free chat; no filesystem, shell or MCP tools |
+| Claude | `safe+admin-ro` | Tool-free chat plus one-task TOTP-approved reads in an explicitly selected directory |
+| Codex | `readonly` | Read-only CLI sandbox; **not** tool-free |
+| Codex | `readonly+actions` | Read-only chat plus one-task TOTP-approved scoped file and allowlisted user-service actions |
+| Echo | `safe` | Transport test only; no admin wrapper |
+| Manual | `safe` | Bridge admin flow disabled; actual normal-backend permissions are the operator's responsibility |
+
+Enabling admin capabilities does not grant root access and does not create an
+unrestricted, permanently approved admin session. Each privileged task needs
+a fresh TOTP approval. User services execute as the actual user, not in an
+isolation sandbox.
+
+## Scripted setup
+
+Use explicit backend and access settings for reproducible non-interactive setup:
+
+```sh
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/init_bridge.py \
+  --owner YOUR_NPUB --preset claude --mode safe
+```
+
+See `init_bridge.py --help` for backend executable overrides, relay settings,
+directory scopes and Codex service allowlists.
+
+For compatibility, explicit non-interactive Claude setup retains its existing
+behavior and does not require the CLI to be available on the provisioning
+machine. To check the CLI separately without invoking a model, run:
+
+```sh
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/examples/claude_backend.py --check
+```
+
+Use `--check-admin-readonly` instead to also check the CLI options needed for
+Claude's scoped read-only admin mode. Interactive setup validates the required
+wrapper files and executable permissions before writing configuration.
+
+## Privacy and lifecycle
+
+NIP-17 encrypts Nostr messages in transit. A cloud-backed AI CLI still sends
+the message content to its AI provider for processing.
+
+Configuration does not itself start the bridge or enable autostart. Send the
+first regular NIP-17 message from the bot when using Keychat, then start the
+service for a test without enabling it:
+
+```sh
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/nostr_bot.py --send-hello
+systemctl --user start nostr-agent-bridge.service
+```
+
+Do not use `--force` merely to change access levels: the current setup helper
+regenerates the bot identity when overwriting an existing configuration.

@@ -244,6 +244,9 @@ class InitBridgeTests(unittest.TestCase):
         self.addCleanup(self.tmpdir.cleanup)
         self.root = Path(self.tmpdir.name)
         self.owner_npub = ns.Keys.generate().public_key().to_bech32()
+        isatty_patch = patch("sys.stdin.isatty", return_value=False)
+        isatty_patch.start()
+        self.addCleanup(isatty_patch.stop)
 
     def test_init_claude_preset_writes_0600_config_and_never_prints_nsec(self) -> None:
         install_dir = self.root / "share"

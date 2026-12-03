@@ -140,6 +140,11 @@ class EarlyEnvironmentLoadingTests(unittest.TestCase):
                 "NOSTR_BOT_ENV_FILE": str(env_file),
                 "PYTHONPATH": str(Path(__file__).parent),
             }
+            # Importing nostr_bot in this test process can load the operator's
+            # real config into os.environ. Test file loading, not the documented
+            # precedence of an already-exported runtime setting.
+            env.pop("NOSTR_NIP17_ONLY", None)
+            env.pop("AGENT_TIMEOUT_SECONDS", None)
             proc = subprocess.run(
                 [
                     sys.executable,
