@@ -36,21 +36,22 @@ still perform the CLI's own initialization or network checks.
 
 Access is selected after the backend, because backend capabilities differ:
 
-Both CLI backends present the same two choices:
+Both CLI backends present the same core choices:
 
 1. **Without admin capabilities** (default).
-2. **With TOTP-approved additional permissions**.
+2. **With TOTP-approved additional permissions** — unified plan-then-execute
+   workspace actions (`list_files`, `read_file`, `write_file`) and allowlisted
+   user services via the shared deterministic executor (`examples/action_executor.py`).
 
-The descriptions below those choices explain the actual backend-specific
-permissions. The second choice does not imply the same capabilities for both
-providers. The internal CLI mode names remain unchanged for scripted setup.
+Claude also retains a third legacy read-only-only option (`safe+admin-ro`).
 
 | Backend | Mode | Meaning |
 | --- | --- | --- |
 | Claude | `safe` | Tool-free chat; no filesystem, shell or MCP tools |
+| Claude | `safe+actions` | Tool-free chat plus one-task TOTP-approved scoped file (`list_files`, `read_file`, `write_file`) and allowlisted user-service actions |
 | Claude | `safe+admin-ro` | Tool-free chat plus one-task TOTP-approved reads in an explicitly selected directory |
 | Codex | `readonly` | Read-only CLI sandbox; **not** tool-free |
-| Codex | `readonly+actions` | Read-only chat plus one-task TOTP-approved scoped file and allowlisted user-service actions |
+| Codex | `readonly+actions` | Read-only chat plus one-task TOTP-approved scoped file (`list_files`, `read_file`, `write_file`) and allowlisted user-service actions |
 | Echo | `safe` | Transport test only; no admin wrapper |
 | Manual | `safe` | Bridge admin flow disabled; actual normal-backend permissions are the operator's responsibility |
 

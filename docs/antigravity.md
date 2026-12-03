@@ -74,11 +74,14 @@ test is performed.
 
 A future implementation needs a verified authentication probe and a reviewed
 normal-access boundary that accounts for inherited settings, hooks, MCP,
-plugins, workspace/project selection and sandbox failure. Any admin profile
-must separately enforce its exact scope and retain per-task TOTP approval.
-Then implement structured stdin/result handling and adversarial tests before
-removing the gate. If the installed CLI cannot provide these controls, a
-separately designed OS/container isolation boundary is needed.
+plugins, workspace/project selection and sandbox failure. Once those controls
+are verified, Antigravity can plug directly into the same shared deterministic
+plan-then-execute contract (`examples/action_executor.py`) already used by
+Claude (`safe+actions`) and Codex (`readonly+actions`) via `agy`'s
+`--input-format stream-json`, `--output-format stream-json`, and
+`--json-schema` flags, retaining per-task TOTP approval. If the installed CLI
+cannot provide these controls, a separately designed OS/container isolation
+boundary is needed.
 
 ## References
 

@@ -144,7 +144,7 @@ class AntigravityTests(unittest.TestCase):
             generate.assert_not_called()
 
     def test_interactive_menu_keeps_both_access_levels_explicitly_unavailable(self):
-        for answer, mode in (("1", "safe"), ("2", "safe+admin-ro")):
+        for answer, mode in (("1", "safe"), ("2", "safe+actions")):
             with patch("builtins.input", return_value=answer), redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(init_bridge.select_access_mode("agy"), mode)
             self.assertEqual(output.getvalue().count("Unavailable:"), 2)

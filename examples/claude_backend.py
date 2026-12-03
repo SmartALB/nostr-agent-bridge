@@ -27,7 +27,7 @@ def backend_environment() -> dict[str, str]:
     return {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "LC_ALL") if key in os.environ}
 
 
-def check_backend(binary: str, *, admin_readonly: bool = False) -> str:
+def check_backend(binary: str, *, admin_readonly: bool = False, admin_actions: bool = False) -> str:
     """Check capabilities and authentication without sending a model request."""
     located = shutil.which(str(Path(binary).expanduser()))
     if not located or not Path(located).is_file():
@@ -37,7 +37,12 @@ def check_backend(binary: str, *, admin_readonly: bool = False) -> str:
                    env=backend_environment(), timeout=15)
     try:
         help_result = subprocess.run([resolved, "--help"], **options)
-        required_flags = REQUIRED_FLAGS + (("--allowedTools", "--add-dir") if admin_readonly else ())
+        extra_flags = ()
+        if admin_readonly:
+            extra_flags += ("--allowedTools", "--add-dir")
+        if admin_actions:
+            extra_flags += ("--json-schema",)
+        required_flags = REQUIRED_FLAGS + extra_flags
         if help_result.returncode or any(
             not re.search(re.escape(flag) + r"(?=[\s,=]|$)", help_result.stdout)
             for flag in required_flags
@@ -145,15 +150,25 @@ def run() -> int:
                         help="Check CLI options and login without invoking a model.")
     parser.add_argument("--check-admin-readonly", action="store_true",
                         help="Also check CLI options required for scoped read-only admin access.")
+    parser.add_argument("--check-admin-actions", action="store_true",
+                        help="Also check CLI options required for TOTP-approved structured action planning.")
     args = parser.parse_args()
-    if args.check or args.check_admin_readonly:
+    if args.check or args.check_admin_readonly or args.check_admin_actions:
         try:
-            check_backend(args.claude_bin, admin_readonly=args.check_admin_readonly)
+            check_backend(
+                args.claude_bin,
+                admin_readonly=args.check_admin_readonly,
+                admin_actions=args.check_admin_actions,
+            )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        print("Claude CLI ready (tool-free chat; scoped read-only admin options checked)."
-              if args.check_admin_readonly else "Claude CLI ready (tool-free safe mode).")
+        if args.check_admin_actions:
+            print("Claude CLI ready (tool-free chat; structured action planning options checked).")
+        elif args.check_admin_readonly:
+            print("Claude CLI ready (tool-free chat; scoped read-only admin options checked).")
+        else:
+            print("Claude CLI ready (tool-free safe mode).")
         return 0
 
     try:

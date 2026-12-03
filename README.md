@@ -151,6 +151,12 @@ for a `claude`, `codex`, `echo`, or `manual` preset. With `--preset claude`, you
 choose between:
 
 - `--mode safe` (default): tool-free chat only (`NOSTR_ENABLE_ADMIN=0`);
+- `--mode safe+actions`: keeps normal chats tool-free and configures the shared
+  TOTP-gated deterministic action executor (`examples/claude_actions_backend.py`
+  + `examples/action_executor.py`) for scoped workspace file operations
+  (`list_files`, `read_file`, `write_file` inside `--admin-dir`) and allowlisted
+  user services (`--allow-service NAME.service`) — matching Codex's
+  `readonly+actions` capabilities;
 - `--mode safe+admin-ro`: keeps normal chats tool-free and configures a
   TOTP-gated read-only admin wrapper
   (`examples/claude_admin_readonly_backend.py`) scoped to one directory you

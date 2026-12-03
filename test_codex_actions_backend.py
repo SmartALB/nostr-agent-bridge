@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent / "examples"))
+import action_executor as executor
 import codex_actions_backend as actions
 sys.path.pop(0)
 
@@ -24,7 +25,7 @@ class CodexActionTests(unittest.TestCase):
         self.workspace = self.home / "project"
         self.workspace.mkdir()
         self.units = self.home / ".config/systemd/user"
-        paths = patch.object(actions, "unit_search_paths", return_value=[self.units])
+        paths = patch.object(executor, "unit_search_paths", return_value=[self.units])
         paths.start()
         self.addCleanup(paths.stop)
 
@@ -35,7 +36,7 @@ class CodexActionTests(unittest.TestCase):
         return {"op": "write_file", "path": path, "content": content}
 
     def test_workspace_scope_is_explicit_and_credentials_excluded(self):
-        with patch.object(actions.Path, "home", return_value=self.home):
+        with patch.object(executor.Path, "home", return_value=self.home):
             self.assertEqual(actions.validate_scope(str(self.workspace), ["demo.service"])[1], {"demo.service"})
             for path in (self.home, self.home / ".config", self.home / ".codex",
                          self.home / "Documents", self.home / "Documents/.envs.d"):
@@ -94,9 +95,9 @@ class CodexActionTests(unittest.TestCase):
             {"op": "install_user_service", "unit": "demo.service", "content": UNIT},
             {"op": "service", "unit": "demo.service", "action": "start"},
         )
-        with patch.object(actions, "service_environment", return_value={"HOME": str(self.home)}), patch.object(
-            actions.shutil, "which", side_effect=lambda name: "/usr/bin/" + name
-        ), patch.object(actions, "systemd_command", return_value="") as run:
+        with patch.object(executor, "service_environment", return_value={"HOME": str(self.home)}), patch.object(
+            executor.shutil, "which", side_effect=lambda name: "/usr/bin/" + name
+        ), patch.object(executor, "systemd_command", return_value="") as run:
             actions.execute_plan(ops, self.workspace, {"demo.service"}, unit_dir=self.units)
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(commands[0][:4], ["/usr/bin/systemd-analyze", "--user", "--generators=no", "verify"])
@@ -105,9 +106,9 @@ class CodexActionTests(unittest.TestCase):
         self.assertEqual((self.units / "demo.service").read_text(), UNIT)
 
     def test_failed_verification_never_writes_or_starts(self):
-        with patch.object(actions, "service_environment", return_value={}), patch.object(
-            actions.shutil, "which", return_value="/usr/bin/test"
-        ), patch.object(actions, "systemd_command", side_effect=ValueError("Invalid unit")), self.assertRaises(ValueError):
+        with patch.object(executor, "service_environment", return_value={}), patch.object(
+            executor.shutil, "which", return_value="/usr/bin/test"
+        ), patch.object(executor, "systemd_command", side_effect=ValueError("Invalid unit")), self.assertRaises(ValueError):
             actions.execute_plan(
                 self.plan(self.file(), {"op": "install_user_service", "unit": "demo.service", "content": UNIT}),
                 self.workspace, {"demo.service"}, unit_dir=self.units,
@@ -119,17 +120,17 @@ class CodexActionTests(unittest.TestCase):
         self.units.mkdir(parents=True)
         (self.units / "demo.service").write_text(UNIT)
         events = []
-        original_write = actions.write_atomic
+        original_write = executor.write_atomic
         def write(fd, name, content):
             events.append("write:" + name)
             original_write(fd, name, content)
         def command(argv, env, **kwargs):
             events.append(argv[2])
             return ""
-        with patch.object(actions, "service_environment", return_value={}), patch.object(
-            actions.shutil, "which", side_effect=lambda name: "/usr/bin/" + name
-        ), patch.object(actions, "systemd_command", side_effect=command), patch.object(
-            actions, "write_atomic", side_effect=write
+        with patch.object(executor, "service_environment", return_value={}), patch.object(
+            executor.shutil, "which", side_effect=lambda name: "/usr/bin/" + name
+        ), patch.object(executor, "systemd_command", side_effect=command), patch.object(
+            executor, "write_atomic", side_effect=write
         ):
             actions.execute_plan(
                 self.plan({"op": "service", "unit": "demo.service", "action": "stop"},
@@ -158,18 +159,18 @@ class CodexActionTests(unittest.TestCase):
         for name in ("service.d", "demo-.service.d", "demo-worker.service.d"):
             directory = other / name
             directory.mkdir()
-            with patch.object(actions, "unit_search_paths", return_value=[self.units, other]), self.assertRaises(ValueError):
+            with patch.object(executor, "unit_search_paths", return_value=[self.units, other]), self.assertRaises(ValueError):
                 actions.validate_effective_units({}, {"demo-worker.service"}, self.units)
             directory.rmdir()
         (other / "demo-worker.service").write_text(UNIT)
-        with patch.object(actions, "unit_search_paths", return_value=[self.units, other]), self.assertRaises(ValueError):
+        with patch.object(executor, "unit_search_paths", return_value=[self.units, other]), self.assertRaises(ValueError):
             actions.validate_effective_units({}, {"demo-worker.service"}, self.units)
 
     def test_search_paths_use_structured_manager_property(self):
         result = SimpleNamespace(returncode=0, stdout=json.dumps({"type": "as", "data": [str(self.units)]}))
         # Bypass this fixture's stub to exercise the actual parser function.
         import importlib.util
-        spec = importlib.util.spec_from_file_location("actions_property_test", actions.__file__)
+        spec = importlib.util.spec_from_file_location("actions_property_test", executor.__file__)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with patch.object(module.shutil, "which", return_value="/usr/bin/busctl"), patch.object(
@@ -202,7 +203,7 @@ class CodexActionTests(unittest.TestCase):
     def test_plan_schema_excludes_arbitrary_shell(self):
         variants = actions.PLAN_SCHEMA["properties"]["operations"]["items"]["anyOf"]
         kinds = {v["properties"]["op"]["enum"][0] for v in variants}
-        self.assertEqual(kinds, {"write_file", "install_user_service", "service"})
+        self.assertEqual(kinds, {"list_files", "read_file", "write_file", "install_user_service", "service"})
         self.assertTrue(all(v["additionalProperties"] is False for v in variants))
 
     def test_final_output_file_ignores_commentary(self):

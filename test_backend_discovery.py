@@ -122,7 +122,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_access_modes_are_backend_specific_and_descriptive(self):
         for preset, first, second, warning in (
-            ("claude", "safe", "safe+admin-ro", "no filesystem"),
+            ("claude", "safe", "safe+actions", "no filesystem"),
             ("codex", "readonly", "readonly+actions", "NOT tool-free"),
         ):
             for answer, expected in (("1", first), ("2", second), ("", first), (second, second)):
@@ -133,10 +133,11 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertIn("per task", output.getvalue())
                 self.assertIn("1. Without admin capabilities [default]", output.getvalue())
                 self.assertIn("2. With TOTP-approved additional permissions", output.getvalue())
+                self.assertIn("not inside an isolation sandbox", output.getvalue())
                 if preset == "claude":
                     self.assertIn("No file changes", output.getvalue())
-                else:
-                    self.assertIn("not inside an isolation sandbox", output.getvalue())
+        with patch("builtins.input", return_value="3"), redirect_stdout(io.StringIO()):
+            self.assertEqual(init_bridge.select_access_mode("claude"), "safe+admin-ro")
 
     def test_tty_owner_and_preset_still_require_access_choice_and_bind_checked_path(self):
         args = [
@@ -183,7 +184,7 @@ class DiscoveryTests(unittest.TestCase):
         with patch("sys.stdin.isatty", return_value=True), patch.object(
             init_bridge, "discover_backends", return_value=found), patch.object(
                 init_bridge, "probe_backend", return_value=found["claude"]), patch(
-                "builtins.input", side_effect=["1", "2", str(scope)]), redirect_stdout(io.StringIO()):
+                "builtins.input", side_effect=["1", "3", str(scope)]), redirect_stdout(io.StringIO()):
             result = init_bridge.main(args)
         self.assertEqual(result, 0)
         env = (self.root / "config/env").read_text()
