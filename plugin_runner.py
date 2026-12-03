@@ -410,9 +410,15 @@ def build_installed_plugin_entry(
         if not arg_val:
             raise ValueError(f"Plugin '{name}' requires an argument: plugins enable {name} {hint}")
         pattern = manifest.get("required_arg_pattern")
-        if isinstance(pattern, str) and re.fullmatch(pattern, arg_val) is None:
-            raise ValueError(f"Invalid argument for plugin '{name}': {arg_val!r}")
-        command.extend([req_flag, arg_val])
+        allow_multiple = bool(manifest.get("required_arg_multiple", False))
+        values = arg_val.split() if allow_multiple else [arg_val]
+        seen_vals: set[str] = set()
+        for val in values:
+            if isinstance(pattern, str) and re.fullmatch(pattern, val) is None:
+                raise ValueError(f"Invalid argument for plugin '{name}': {val!r}")
+            if val not in seen_vals:
+                seen_vals.add(val)
+                command.extend([req_flag, val])
     elif extra_arg.strip():
         raise ValueError(f"Plugin '{name}' does not accept extra arguments via chat.")
 

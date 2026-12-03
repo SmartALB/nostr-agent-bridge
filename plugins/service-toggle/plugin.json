@@ -8,6 +8,7 @@
   "totp_subcommands": ["start", "stop", "restart"],
   "timeout_seconds": 15,
   "required_arg_flag": "--allow-service",
+  "required_arg_multiple": true,
   "required_arg_pattern": "^[A-Za-z0-9@._-]{1,128}$",
-  "required_arg_hint": "<unit.service>"
+  "required_arg_hint": "<unit.service> [unit2.timer ...]"
 }

@@ -2708,6 +2708,14 @@ class NostrAgentBridge:
     async def run(self) -> None:
         log.info("Starting %s | Bot: %s…", self.bot_name, self.bot_pk.to_bech32()[:16])
         log.info("Authorized pubkeys: %d | Relays: %d", len(self.allowed_pubkeys), len(self.relays))
+        if self.plugins:
+            log.info(
+                "Loaded plugins: %d (%s)",
+                len(self.plugins),
+                ", ".join(spec.name for spec in self.plugins),
+            )
+        else:
+            log.info("Loaded plugins: 0")
 
         for url in self.relays:
             await self.client.add_relay(ns.RelayUrl.parse(url))

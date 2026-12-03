@@ -87,7 +87,9 @@ def run() -> int:
     if service not in allowed:
         return error(f"Service '{service}' is not allowlisted.")
     if action in ("start", "stop", "restart") and not admin_approved:
-        return error(f"Action '{action}' requires TOTP approval (set requires_totp=true in plugins.json).")
+        return error(
+            f"Action '{action}' requires TOTP approval (configure totp_subcommands or requires_totp=true in plugins.json)."
+        )
 
     cmd = (
         [args.systemctl_bin, "--user", "is-active", service]

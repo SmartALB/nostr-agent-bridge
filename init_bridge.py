@@ -222,7 +222,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Generate a dedicated bot keypair and initial config for nostr-agent-bridge."
     )
-    parser.add_argument("--owner", help="Owner Nostr public key (npub or 64-char hex).")
+    parser.add_argument(
+        "--owner",
+        help="Owner Nostr public key (npub or 64-char hex; use the key of the NIP-17 client you chat from, e.g. Keychat).",
+    )
     parser.add_argument(
         "--preset",
         choices=("claude", "echo", "manual"),
@@ -278,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         if not sys.stdin.isatty():
             print("--owner is required in non-interactive mode.", file=sys.stderr)
             return 2
-        owner_raw = prompt_value("Owner Nostr pubkey (npub or hex)")
+        owner_raw = prompt_value("Owner Nostr pubkey (npub/hex of your NIP-17 client, e.g. Keychat)")
     try:
         owner_npub = ns.PublicKey.parse(owner_raw.strip()).to_bech32()
     except Exception as exc:

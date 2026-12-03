@@ -345,6 +345,18 @@ operator-owned plugins, wrappers, or configurations:
 
 See [`docs/compatibility.md`](docs/compatibility.md) for the full contract.
 
+### Uninstall
+
+To completely remove a local installation (including service unit, config, and
+state):
+
+```bash
+systemctl --user disable --now nostr-agent-bridge.service
+rm -f ~/.config/systemd/user/nostr-agent-bridge.service
+systemctl --user daemon-reload
+rm -rf ~/.local/share/nostr-agent-bridge ~/.config/nostr-agent-bridge ~/.local/state/nostr-agent-bridge
+```
+
 ## Ideas, not core features
 
 The root project intentionally contains only the generic bridge. Historical

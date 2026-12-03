@@ -552,6 +552,33 @@ class CompatibilityContractTests(unittest.TestCase):
         self.assertEqual(specs, [])
         self.assertEqual(triggers, {})
 
+    def test_service_toggle_enable_accepts_multiple_units_and_rejects_invalid(self) -> None:
+        bundled_dir = Path(__file__).resolve().parent / "plugins"
+        cfg = self.root / "plugins.json"
+
+        specs, _ = plugin_runner.enable_installed_plugin(
+            "service-toggle",
+            "omacalc-daily.timer omacalc-daily.service omacalc-daily.timer",
+            plugins_dir=bundled_dir,
+            config_path=cfg,
+            state_dir=self.root,
+        )
+        self.assertEqual(len(specs), 1)
+        cmd = specs[0].command
+        self.assertEqual(
+            cmd[1:],
+            ("--allow-service", "omacalc-daily.timer", "--allow-service", "omacalc-daily.service"),
+        )
+
+        with self.assertRaises(ValueError):
+            plugin_runner.enable_installed_plugin(
+                "service-toggle",
+                "omacalc-daily.timer bad;unit",
+                plugins_dir=bundled_dir,
+                config_path=cfg,
+                state_dir=self.root,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
