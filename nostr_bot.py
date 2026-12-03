@@ -1059,6 +1059,7 @@ def run_command_backend_sync(
         "prompt": framed_prompt,
         "conversation_id": conversation_id,
         "admin_mode": admin_mode,
+        "admin_available": not admin_mode and admin_backend_ready(),
         "model": model,
         "request_id": request_id,
     }

@@ -20,6 +20,10 @@ contact channel.
   admin session.
 - Leave admin mode disabled unless a separate restricted admin command/settings
   profile exists. Startup fails closed when this requirement is not met.
+- Codex `readonly+actions` is an explicit opt-in to TOTP-approved user-code
+  execution via named user services. Workspace/unit allowlists constrain the
+  executor, not the runtime access of service code. It does not grant root or
+  isolate a service from the user's other files. See `docs/codex.md`.
 - Leave message-content logging disabled. Normal logs contain metadata, lengths,
   request IDs, and result classifications rather than decrypted content.
 - Keep system and user services patched and monitor their logs.

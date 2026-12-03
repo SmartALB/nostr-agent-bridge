@@ -146,7 +146,7 @@ journalctl --user -u nostr-agent-bridge.service -f
 
 `init_bridge.py` generates a dedicated bot keypair, prints only the bot's `npub`
 (never the `nsec`), and writes `env` and `model-routing.json` with mode `0600`
-for a `claude`, `echo`, or `manual` preset. With `--preset claude`, you can
+for a `claude`, `codex`, `echo`, or `manual` preset. With `--preset claude`, you can
 choose between:
 
 - `--mode safe` (default): tool-free chat only (`NOSTR_ENABLE_ADMIN=0`);
@@ -154,6 +154,39 @@ choose between:
   TOTP-gated read-only admin wrapper
   (`examples/claude_admin_readonly_backend.py`) scoped to one directory you
   specify (`--admin-dir`).
+
+Backend selection is explicit. `--preset codex --mode readonly` binds the
+installed Codex CLI through `examples/codex_backend.py`, checks CLI options and
+login, and uses backend-default model IDs. It does not use a separate API
+client, container, or fork. **Codex's read-only sandbox is not tool-free**;
+the Codex preset rejects `--mode safe`. Choose `readonly` for chat only or
+`readonly+actions` for the opt-in profile below (interactive setup asks).
+Chat-only mode enables no admin wrapper. For optional TOTP-approved actions,
+choose `--preset codex --mode readonly+actions --admin-dir EXISTING_WORKSPACE`
+and repeat `--allow-service NAME.service` for the user services you permit.
+Then ask naturally in chat; **no `!admin` command is required**. The bridge
+shows the stored task and waits for a fresh TOTP code before an action wrapper
+plans and executes scoped file/user-service operations. Services execute as the
+actual user, not in an isolation sandbox. Existing installs gain no action
+rights automatically. See [docs/codex.md](docs/codex.md) for permissions,
+configuration and ephemeral conversation behavior.
+
+For an existing custom backend wrapper, bind it directly during setup:
+
+```bash
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/init_bridge.py \
+  --owner YOUR_NPUB --preset manual \
+  --agent-command '/absolute/path/to/your-wrapper --optional-argument'
+```
+
+The executable must exist, be executable, and have an absolute path that does
+not require quoting (for example, no spaces). Arguments may be quoted, but
+backslashes and line breaks are rejected for environment-file compatibility. Setup
+validates the command without running it and writes it into `AGENT_COMMAND`;
+no subsequent config edit is necessary. Operators remain responsible for the
+wrapper's permissions and authentication. Without `--agent-command`, the manual
+preset still writes a placeholder that must be replaced before starting.
 
 `init_bridge.py` refuses to overwrite an already configured `env` file unless
 `--force` is passed.
