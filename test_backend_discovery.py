@@ -136,7 +136,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertIn("not inside an isolation sandbox", output.getvalue())
                 if preset == "claude":
                     self.assertIn("No file changes", output.getvalue())
-        with patch("builtins.input", return_value="3"), redirect_stdout(io.StringIO()):
+        with patch("builtins.input", return_value="4"), redirect_stdout(io.StringIO()):
             self.assertEqual(init_bridge.select_access_mode("claude"), "safe+admin-ro")
 
     def test_tty_owner_and_preset_still_require_access_choice_and_bind_checked_path(self):
@@ -184,7 +184,7 @@ class DiscoveryTests(unittest.TestCase):
         with patch("sys.stdin.isatty", return_value=True), patch.object(
             init_bridge, "discover_backends", return_value=found), patch.object(
                 init_bridge, "probe_backend", return_value=found["claude"]), patch(
-                "builtins.input", side_effect=["1", "3", str(scope), ""]) as ask, redirect_stdout(io.StringIO()) as output:
+                "builtins.input", side_effect=["1", "4", str(scope), ""]) as ask, redirect_stdout(io.StringIO()) as output:
             result = init_bridge.main(args)
         self.assertEqual(result, 0)
         self.assertEqual(ask.call_count, 4)

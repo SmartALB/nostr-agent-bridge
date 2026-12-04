@@ -1,6 +1,8 @@
 {
   "hello.default": "{bot_name} ist online. Antworte einfach hier, um eine Session zu starten.",
   "admin.owner_only": "🔒 Admin-Aktionen sind auf den Owner beschränkt.",
+  "admin.general_warning": "⚠️ ALLGEMEINER BENUTZER-AGENT — Shell und Dateien, KEINE Sandbox. Ein Code bestätigt den gesamten Auftrag, nicht einzelne Befehle. Zugriff auf Zugangsdaten, Änderungen am Bridge-Status und dauerhafte Dienste sind möglich. Startverzeichnis (keine Grenze): {workdir}. Es werden keine sudo-Rechte eingerichtet.",
+  "admin.general_approval_changed": "🔒 Die Agent-Freigabe fehlt, ist abgelaufen oder das Zugriffsprofil hat sich geändert. Fordere den Auftrag erneut an und prüfe die neue Vorschau, bevor du einen frischen TOTP-Code sendest.",
   "admin.not_configured": "🔒 Der Admin-Modus ist nicht vollständig konfiguriert.",
   "admin.locked": "🔒 Admin-Zugang vorübergehend gesperrt ({seconds}s).",
   "admin.totp_missing": "⚠️ 2FA ist nicht konfiguriert (NOSTR_ADMIN_TOTP_SECRET fehlt).",

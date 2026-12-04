@@ -126,6 +126,8 @@ AGENT_BACKEND = os.environ.get("AGENT_BACKEND", "command").strip().casefold() or
 AGENT_COMMAND = os.environ.get("AGENT_COMMAND", "").strip()
 AGENT_ADMIN_COMMAND = os.environ.get("AGENT_ADMIN_COMMAND", "").strip()
 AGENT_WORKDIR = os.environ.get("AGENT_WORKDIR", AGY_WORKDIR)
+AGENT_ADMIN_WORKDIR = os.environ.get("AGENT_ADMIN_WORKDIR", AGENT_WORKDIR)
+GENERAL_AGENT_ENABLED = os.environ.get("NOSTR_GENERAL_AGENT_ENABLED", "0") == "1"
 AGENT_TIMEOUT_SECONDS = int(
     os.environ.get("AGENT_TIMEOUT_SECONDS", str(AGY_TIMEOUT_SECONDS))
 )
@@ -853,6 +855,25 @@ def admin_backend_ready() -> bool:
     return False
 
 
+def admin_approval_profile() -> str:
+    """Bind persisted approvals to access level, command, workdir and policy."""
+    policy_path = os.environ.get("AGENT_ADMIN_CONTEXT_FILE", "").strip()
+    try:
+        policy = Path(policy_path).read_text(encoding="utf-8") if policy_path else ""
+    except OSError:
+        policy = "<unreadable>"
+    payload = [1, AGENT_BACKEND, ADMIN_ENABLED, GENERAL_AGENT_ENABLED,
+               AGENT_ADMIN_COMMAND, AGENT_ADMIN_WORKDIR, policy,
+               str(AGY_ADMIN_SETTINGS)]
+    return hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+
+
+def admin_approval_message(message: str) -> str:
+    if GENERAL_AGENT_ENABLED:
+        return t("admin.general_warning", workdir=AGENT_ADMIN_WORKDIR) + "\n\n" + message
+    return message
+
+
 def command_backend_prompt(prompt: str, admin_mode: bool, request_id: str | None) -> str:
     if admin_mode:
         default_context = (
@@ -1044,6 +1065,8 @@ def run_command_backend_sync(
     The command may return plain text or a JSON object with ``response``,
     optional ``conversation_id``, and optional ``error`` fields.
     """
+    if admin_mode and GENERAL_AGENT_ENABLED:
+        conversation_id = None
     command_text = AGENT_ADMIN_COMMAND if admin_mode else AGENT_COMMAND
     setting = "AGENT_ADMIN_COMMAND" if admin_mode else "AGENT_COMMAND"
     if not command_text:
@@ -1081,11 +1104,20 @@ def run_command_backend_sync(
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
     }
+    if admin_mode and GENERAL_AGENT_ENABLED:
+        if not ADMIN_ENABLED:
+            return "", None, "General agent access requires admin mode to be enabled."
+        child_env["NOSTR_GENERAL_AGENT_ENABLED"] = "1"
+        for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+            if key in os.environ:
+                child_env[key] = os.environ[key]
+        # Never pass a chat session into a general-agent run.
+        envelope["conversation_id"] = None
     try:
         returncode, stdout, stderr, timed_out = _run_process_group(
             args,
             input_text=json.dumps(envelope),
-            cwd=AGENT_WORKDIR,
+            cwd=AGENT_ADMIN_WORKDIR if admin_mode else AGENT_WORKDIR,
             env=child_env,
             timeout=AGENT_TIMEOUT_SECONDS,
         )
@@ -1290,6 +1322,7 @@ class NostrAgentBridge:
         self._admin_fails: deque[float] = deque()
         self._admin_lockout_until = 0.0
         self._pending_admin: dict[str, tuple[str, float, str | None, str]] = {}
+        self._approval_profile = admin_approval_profile()
         self._pending_plugin: dict[str, tuple[PluginSpec, str, str, float, str | None, str]] = {}
         self._pending_plugin_mgmt: dict[str, tuple[str, str, str, float, str | None, str]] = {}
         self.plugins, self.plugin_triggers, self.plugin_load_warnings = load_plugins_config_resilient(
@@ -1357,6 +1390,9 @@ class NostrAgentBridge:
                 or not sender_hex
                 or sender_hex == "None"
                 or sender_hex != self.owner_pubkey
+                or (item.get("approval_profile") is not None
+                    and item["approval_profile"] != self._approval_profile)
+                or (GENERAL_AGENT_ENABLED and item.get("approval_profile") is None)
             ):
                 changed = True
                 continue
@@ -1377,6 +1413,7 @@ class NostrAgentBridge:
                 "expires_at": expires_at,
                 "request_id": request_id,
                 "protocol": protocol,
+                "approval_profile": self._approval_profile,
             }
             for sender_hex, (prompt, expires_at, request_id, protocol) in self._pending_admin.items()
         }
@@ -1931,7 +1968,7 @@ class NostrAgentBridge:
                     )
                     await self.send_reply(
                         sender,
-                        t("admin.perm_2fa_prompt", task=prompt, ttl=ADMIN_PENDING_TTL_SECONDS),
+                        admin_approval_message(t("admin.perm_2fa_prompt", task=prompt, ttl=ADMIN_PENDING_TTL_SECONDS)),
                         protocol,
                     )
                 elif is_perm_denied and not admin_mode:
@@ -1958,11 +1995,11 @@ class NostrAgentBridge:
                             request_id or "-",
                             log_content(admin_task),
                         )
-                        prompt_msg = t(
+                        prompt_msg = admin_approval_message(t(
                             "admin.need_2fa_prompt",
                             task=admin_task,
                             ttl=ADMIN_PENDING_TTL_SECONDS,
-                        )
+                        ))
                         reply_text = f"{clean_response}\n\n{prompt_msg}" if clean_response else prompt_msg
                         reply_text += model_footer
                         await self.send_reply(sender, reply_text, protocol)
@@ -2072,6 +2109,14 @@ class NostrAgentBridge:
                 protocol,
             )
             return False
+        if GENERAL_AGENT_ENABLED:
+            pending = self._pending_admin.get(sender.to_hex())
+            if (self._approval_profile != admin_approval_profile() or pending is None
+                    or pending[0] != admin_prompt or pending[2] != request_id
+                    or pending[3] != protocol or pending[1] <= time.time()):
+                self._clear_pending_admin(sender.to_hex())
+                await self.send_reply(sender, t("admin.general_approval_changed"), protocol)
+                return False
         now = time.time()
         if now < self._admin_lockout_until:
             rem = int(self._admin_lockout_until - now) + 1
@@ -2141,7 +2186,9 @@ class NostrAgentBridge:
         if not self._is_owner(sender):
             await self.send_reply(sender, "🔒 Admin actions are restricted to the owner.", protocol)
             return
-        code, admin_prompt = parse_admin_rest(rest)
+        # General mode never accepts inline approval. Preserve numeric task
+        # arguments instead of interpreting any trailing six digits as a code.
+        code, admin_prompt = (None, rest.strip()) if GENERAL_AGENT_ENABLED else parse_admin_rest(rest)
         if not admin_prompt:
             await self.send_reply(
                 sender,
@@ -2150,7 +2197,7 @@ class NostrAgentBridge:
             )
             return
 
-        if code is None:
+        if code is None or GENERAL_AGENT_ENABLED:
             self._set_pending_admin(admin_prompt, sender, protocol, request_id)
             log.info(
                 "Admin task queued (request=%s, %s)",
@@ -2159,7 +2206,7 @@ class NostrAgentBridge:
             )
             await self.send_reply(
                 sender,
-                (
+                admin_approval_message(
                     f"🔐 Admin task queued:\n“{admin_prompt}”\n\n"
                     "Now send only your 6-digit 2FA code "
                     f"(valid for {ADMIN_PENDING_TTL_SECONDS}s, or send “cancel”)."
@@ -2861,6 +2908,14 @@ async def main_async(argv: list[str] | None = None) -> int:
         if AGENT_BACKEND not in {"agy", "command"}:
             log.error("AGENT_BACKEND must be 'agy' or 'command'.")
             return 1
+        if GENERAL_AGENT_ENABLED:
+            if (not ADMIN_ENABLED or AGENT_BACKEND != "command" or not AGENT_ADMIN_COMMAND
+                    or not os.environ.get("NOSTR_ADMIN_TOTP_SECRET", "").strip()
+                    or not Path(AGENT_ADMIN_WORKDIR).is_dir() or os.geteuid() == 0):
+                log.error("General agent needs non-root command backend, admin/TOTP and an existing task workdir.")
+                return 1
+            log.warning("GENERAL USER AGENT enabled: unsandboxed shell/files after per-task TOTP. "
+                        "This account's files, credentials and persistent services are accessible.")
         placeholder_models = sorted(
             name
             for name, (model_id, _label) in MODEL_PRESETS.items()

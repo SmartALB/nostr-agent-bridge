@@ -213,6 +213,7 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
         self.bot.owner_pubkey = self.sender.to_hex()
         self.bot._agent_lock = nostr_bot.asyncio.Lock()
         self.bot._pending_admin = {}
+        self.bot._approval_profile = nostr_bot.admin_approval_profile()
         self.bot._admin_fails = nostr_bot.deque()
         self.bot._admin_lockout_until = 0.0
         self.bot.send_reply = AsyncMock()
@@ -530,6 +531,7 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
             restored = object.__new__(nostr_bot.NostrAgentBridge)
             restored.owner_pubkey = sender.to_hex()
             restored._pending_admin = {}
+            restored._approval_profile = nostr_bot.admin_approval_profile()
             restored._restore_pending_admin()
         pending = restored._pending_admin[sender.to_hex()]
         self.assertEqual(pending[0], "Admin-Auftrag")

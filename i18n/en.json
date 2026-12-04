@@ -1,6 +1,8 @@
 {
   "hello.default": "{bot_name} is online. Reply here to start a session.",
   "admin.owner_only": "🔒 Admin actions are restricted to the owner.",
+  "admin.general_warning": "⚠️ GENERAL USER AGENT — shell and files, NOT a sandbox. One code approves the whole task, not individual commands. It can access credentials, alter bridge state and create persistent services. Working directory (not a boundary): {workdir}. No sudo rights are configured.",
+  "admin.general_approval_changed": "🔒 General-agent approval is missing, expired or its access profile changed. Request the task again and review the new preview before sending a fresh TOTP code.",
   "admin.not_configured": "🔒 Admin mode is not fully configured.",
   "admin.locked": "🔒 Admin access is temporarily locked ({seconds}s).",
   "admin.totp_missing": "⚠️ 2FA is not configured (NOSTR_ADMIN_TOTP_SECRET is missing).",

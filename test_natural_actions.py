@@ -29,6 +29,7 @@ class NaturalActionTests(unittest.IsolatedAsyncioTestCase):
         self.bot.owner_pubkey = self.sender.to_hex()
         self.bot._agent_lock = asyncio.Lock()
         self.bot._pending_admin = {}
+        self.bot._approval_profile = nostr_bot.admin_approval_profile()
         self.bot._admin_fails = deque()
         self.bot._admin_lockout_until = 0.0
         self.bot.send_reply = AsyncMock()

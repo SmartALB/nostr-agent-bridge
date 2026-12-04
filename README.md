@@ -182,6 +182,13 @@ Antigravity (`agy`) backend (`safe` and `safe+actions`).
 
 ### Prepare a workspace for TOTP-approved actions
 
+For an explicitly opted-in **third permission level**, Claude `safe+general`
+and Codex `readonly+general` can execute a whole TOTP-approved task with general
+user shell/file rights — including creating new user services and timers.
+**Not a sandbox:** the task directory does not restrict host file access.
+See [General user agent: permissions, setup and risks](docs/general-agent.md)
+before choosing wizard option 3. Existing installs gain no new rights automatically.
+
 If you select **With TOTP-approved additional permissions** (`safe+actions`
 or `readonly+actions`), you need a **separate working directory**. The interactive
 wizard suggests `$HOME/nostr-test`: **press Enter to use it**, or enter your own

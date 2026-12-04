@@ -26,6 +26,13 @@ contact channel.
   isolate a service from the user's other files. See `docs/codex.md`.
 - Leave message-content logging disabled. Normal logs contain metadata, lengths,
   request IDs, and result classifications rather than decrypted content.
+- General user-agent modes (`safe+general` / `readonly+general`) are a separate
+  high-risk opt-in, not a sandbox or deterministic action allowlist. A TOTP code
+  approves the entire task, not individual commands. Host-readable credentials
+  and bridge keys/state remain accessible to that agent. Prompt restrictions
+  are not OS enforcement, and created services/timers can outlive the task.
+  No sudo rights are added; existing privilege paths are not isolated.
+  See [docs/general-agent.md](docs/general-agent.md).
 - Keep system and user services patched and monitor their logs.
 
 NIP-17 hides message content from relays and reduces exposed metadata, but it

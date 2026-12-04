@@ -49,15 +49,23 @@ Both CLI backends present the same core choices:
    workspace actions (`list_files`, `read_file`, `write_file`) and allowlisted
    user services via the shared deterministic executor (`examples/action_executor.py`).
 
-Claude also retains a third legacy read-only-only option (`safe+admin-ro`).
+Claude and Codex offer **level 3: general user agent** (`safe+general` /
+`readonly+general`): one-task TOTP approval for unsandboxed shell and file
+access. It requires a separate risk acknowledgement, is never the default,
+and does not restrict access to the selected working directory.
+Read [the general-agent guide](general-agent.md) before enabling it.
+Antigravity does not support this level yet.
+Claude retains the legacy read-only inspection profile as wizard option 4.
 
 | Backend | Mode | Meaning |
 | --- | --- | --- |
 | Claude | `safe` | Tool-free chat; no filesystem, shell or MCP tools |
 | Claude | `safe+actions` | Tool-free chat plus one-task TOTP-approved scoped file (`list_files`, `read_file`, `write_file`) and allowlisted user-service actions |
 | Claude | `safe+admin-ro` | Tool-free chat plus one-task TOTP-approved reads in an explicitly selected directory |
+| Claude | `safe+general` | Tool-free chat plus high-risk, one-task TOTP-approved general user shell/file agent (not sandboxed) |
 | Codex | `readonly` | Read-only CLI sandbox; **not** tool-free |
 | Codex | `readonly+actions` | Read-only chat plus one-task TOTP-approved scoped file (`list_files`, `read_file`, `write_file`) and allowlisted user-service actions |
+| Codex | `readonly+general` | Read-only chat plus high-risk, one-task TOTP-approved general user shell/file agent (not sandboxed) |
 | Antigravity | `safe` | Chat only with strict permission deny rules (`read_file(*)`, `write_file(*)`, `command(*)`, `mcp(*)`, URLs) + `--sandbox` |
 | Antigravity | `safe+actions` | Strict-deny chat plus one-task TOTP-approved scoped file (`list_files`, `read_file`, `write_file`) and allowlisted user-service actions |
 | Echo | `safe` | Transport test only; no admin wrapper |
