@@ -184,9 +184,12 @@ class DiscoveryTests(unittest.TestCase):
         with patch("sys.stdin.isatty", return_value=True), patch.object(
             init_bridge, "discover_backends", return_value=found), patch.object(
                 init_bridge, "probe_backend", return_value=found["claude"]), patch(
-                "builtins.input", side_effect=["1", "3", str(scope)]), redirect_stdout(io.StringIO()):
+                "builtins.input", side_effect=["1", "3", str(scope), ""]) as ask, redirect_stdout(io.StringIO()) as output:
             result = init_bridge.main(args)
         self.assertEqual(result, 0)
+        self.assertEqual(ask.call_count, 4)
+        self.assertIn("Add this account to your authenticator", ask.call_args.args[0])
+        self.assertLess(output.getvalue().index("IMPORTANT:"), output.getvalue().index("Next steps:"))
         env = (self.root / "config/env").read_text()
         self.assertIn("NOSTR_ENABLE_ADMIN=1", env)
         self.assertIn("NOSTR_ADMIN_TOTP_SECRET=", env)

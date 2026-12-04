@@ -462,6 +462,42 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def show_totp_setup(secret: str, uri: str, period: int, env_path: Path, *,
+                    interactive: bool) -> bool:
+    """Make authenticator enrollment explicit without changing stored keys."""
+    print("\n" + "=" * 68)
+    print("IMPORTANT: SET UP YOUR AUTHENTICATOR BEFORE USING ADMIN ACTIONS")
+    print("=" * 68)
+    print("A dedicated TOTP secret has been generated and saved.")
+    print("Keep the following secret and URI private; do not share screenshots or logs.")
+    print("\nOption 1: Import this TOTP URI into your authenticator app:")
+    print(uri)
+    print("\nOption 2: Add an account manually:")
+    print("  Account: Nostr-Agent-Bridge / admin")
+    print(f"  Secret (Base32): {secret}")
+    print(f"  Type: TOTP (time-based) | Algorithm: SHA-1 | Digits: 6 | Period: {period}s")
+    if period != 30:
+        print("  Use an app supporting custom periods, e.g. KeePassXC, KeePassDX or Aegis.")
+    print(f"\nAlready saved in: {env_path}")
+    print("  Setting: NOSTR_ADMIN_TOTP_SECRET")
+    print("If you miss this screen, recover that existing value locally from the file.")
+    print("Do NOT re-run setup with --force: it also regenerates the bot identity.")
+    print("Do NOT generate a different secret: your authenticator must use this saved one.")
+    print("=" * 68)
+    if interactive:
+        try:
+            input("Add this account to your authenticator, then press Enter to continue: ")
+        except (EOFError, KeyboardInterrupt):
+            print("\nConfiguration is saved, but authenticator setup was not acknowledged.")
+            print("Recover the existing secret from the file above before using admin actions.")
+            return False
+        print("Authenticator setup acknowledged (no TOTP code verification performed).")
+    else:
+        print("Non-interactive setup: enroll this secret before using admin actions.")
+    print()
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     # Reject known unsupported combinations before prompts, key generation, or
@@ -747,17 +783,9 @@ def main(argv: list[str] | None = None) -> int:
         if actions_mode:
             print(f"Allowed user units: {', '.join(args.allow_service) or '(none; file actions only)'}.")
             print("Ask normally in chat; the bridge requests TOTP before each action task. No !admin needed.")
-        print(f"Import this TOTP URI into your authenticator app: {otpauth_uri}")
-        if totp_period == 30:
-            print(
-                "Tip: If 30s feels rushed over mobile Nostr relays, re-run with --totp-period 60 "
-                "and a flexible app such as KeePassXC, KeePassDX, or Aegis."
-            )
-        else:
-            print(
-                "Note: Custom TOTP periods require a flexible authenticator app such as "
-                "KeePassXC, KeePassDX, or Aegis."
-            )
+        if not show_totp_setup(totp_secret, otpauth_uri, totp_period, env_path,
+                               interactive=interactive):
+            return 1
     print("Next steps:")
     if preset == "manual" and explicit_command is None:
         print(f"  1. Edit AGENT_COMMAND in {env_path}")

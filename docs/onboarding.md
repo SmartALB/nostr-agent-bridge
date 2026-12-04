@@ -89,6 +89,25 @@ wrapper files and executable permissions before writing configuration.
 
 ## Privacy and lifecycle
 
+### Enroll the TOTP authenticator before starting
+
+When additional permissions are enabled, setup displays a prominent TOTP
+enrollment section with an importable `otpauth://` URI and a Base32 secret for
+manual entry. Add it to your authenticator using **TOTP, SHA-1, 6 digits** and
+the displayed period (30 seconds by default). Keep both the URI and secret
+private; do not share terminal screenshots or captured setup output.
+
+Interactive setup pauses until you press Enter to acknowledge enrollment.
+This acknowledgement does not verify a code. Non-interactive setup does not
+pause; the operator must enroll the secret before using admin actions.
+
+If you missed the output, the existing secret is saved as
+`NOSTR_ADMIN_TOTP_SECRET` in `~/.config/nostr-agent-bridge/env`; check
+`NOSTR_ADMIN_TOTP_PERIOD` there as well. Inspect these locally, not in shared
+logs. Do **not** generate a new secret or re-run with `--force` to recover it:
+`--force` also regenerates the bot identity. An interrupted enrollment prompt
+leaves the configuration saved and does not start the service.
+
 NIP-17 encrypts Nostr messages in transit. A cloud-backed AI CLI still sends
 the message content to its AI provider for processing.
 
