@@ -434,7 +434,7 @@ def select_access_mode(preset: str) -> str:
     print("  1. Without admin capabilities [default]")
     if preset == "agy":
         print("     Chat only: strict permission deny rules + sandbox (no file/command/MCP tools).")
-        modes: tuple[str, ...] = ("safe", "safe+actions")
+        modes: tuple[str, ...] = ("safe", "safe+actions", "safe+general")
     elif preset == "claude":
         print("     Chat only: no filesystem, shell or MCP tools.")
         modes = ("safe", "safe+actions", "safe+general", "safe+admin-ro")
@@ -445,18 +445,16 @@ def select_access_mode(preset: str) -> str:
     print("     Above + scoped workspace file read/list/write and allowlisted user-service actions.")
     print("     Each action task requires TOTP approval; services run as your actual user,")
     print("     not inside an isolation sandbox.")
-    if preset in {"claude", "codex"}:
+    if preset in {"claude", "codex", "agy"}:
         print("  3. General user agent: shell + files after TOTP (HIGH RISK)")
         print("     One approved task, not a sandbox: access beyond the workspace,")
         print("     including credentials and persistent user services. No sudo setup.")
-    else:
-        print("     General shell/file agent is not supported for Antigravity yet.")
     if preset == "claude":
         print("  4. With TOTP-approved read-only inspection only (legacy safe+admin-ro)")
         print("     Above + read-only inspection of a chosen directory after TOTP approval.")
         print("     No file changes, shell commands or service actions.")
     print("Additional capabilities are opt-in, approved per task; no sudo rights are configured.")
-    choices = "1/2/3/4" if preset == "claude" else "1/2/3" if preset == "codex" else "1/2"
+    choices = "1/2/3/4" if preset == "claude" else "1/2/3"
     prompt_hint = f"Access level ({choices}; existing CLI mode names also accepted)"
     choice = prompt_value(prompt_hint, "1").lower()
     mapping = {str(idx): value for idx, value in enumerate(modes, 1)}
@@ -483,7 +481,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                  "safe+general", "readonly+general"),
         help="'safe': tool-free Claude or strict-deny Antigravity; 'safe+actions': scoped actions; "
              "'safe+admin-ro': Claude TOTP reads; 'readonly': Codex chat; "
-             "'readonly+actions': scoped Codex actions; 'safe+general' (Claude) / "
+             "'readonly+actions': scoped Codex actions; 'safe+general' (Claude/Antigravity) / "
              "'readonly+general' (Codex): HIGH-RISK unsandboxed user shell/files per TOTP task.",
     )
     parser.add_argument(
@@ -649,8 +647,8 @@ def main(argv: list[str] | None = None) -> int:
     if mode in {"readonly", "readonly+actions", "readonly+general"} and preset != "codex":
         print("--mode readonly/readonly+actions/readonly+general are only supported with --preset codex.", file=sys.stderr)
         return 2
-    if mode == "safe+general" and preset != "claude":
-        print("--mode safe+general is supported only with --preset claude.", file=sys.stderr)
+    if mode == "safe+general" and preset not in {"claude", "agy"}:
+        print("--mode safe+general is supported only with --preset claude or agy.", file=sys.stderr)
         return 2
     general_mode = mode in {"safe+general", "readonly+general"}
     if general_mode:

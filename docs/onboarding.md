@@ -31,7 +31,7 @@ The setup cannot infer the security policy or authentication of a custom
 wrapper.
 
 Antigravity (`agy`) is also supported via `--preset agy` (`safe` and
-`safe+actions`). See [Antigravity](antigravity.md) for its strict-deny
+`safe+actions`, `safe+general`). See [Antigravity](antigravity.md) for its strict-deny
 permission profile, `agy models` preflight check, and nuances.
 
 No automatic login, package installation, or billable model request is part of
@@ -49,12 +49,13 @@ Both CLI backends present the same core choices:
    workspace actions (`list_files`, `read_file`, `write_file`) and allowlisted
    user services via the shared deterministic executor (`examples/action_executor.py`).
 
-Claude and Codex offer **level 3: general user agent** (`safe+general` /
+Claude, Antigravity and Codex offer **level 3: general user agent** (`safe+general` /
 `readonly+general`): one-task TOTP approval for unsandboxed shell and file
 access. It requires a separate risk acknowledgement, is never the default,
 and does not restrict access to the selected working directory.
 Read [the general-agent guide](general-agent.md) before enabling it.
-Antigravity does not support this level yet.
+Antigravity general mode requires agy 1.5.24+; its CLI may retain local session
+history, but the bridge never resumes general tasks.
 Claude retains the legacy read-only inspection profile as wizard option 4.
 
 | Backend | Mode | Meaning |
@@ -68,6 +69,7 @@ Claude retains the legacy read-only inspection profile as wizard option 4.
 | Codex | `readonly+general` | Read-only chat plus high-risk, one-task TOTP-approved general user shell/file agent (not sandboxed) |
 | Antigravity | `safe` | Chat only with strict permission deny rules (`read_file(*)`, `write_file(*)`, `command(*)`, `mcp(*)`, URLs) + `--sandbox` |
 | Antigravity | `safe+actions` | Strict-deny chat plus one-task TOTP-approved scoped file (`list_files`, `read_file`, `write_file`) and allowlisted user-service actions |
+| Antigravity | `safe+general` | Strict-deny chat plus high-risk, one-task TOTP-approved general user shell/file agent (not sandboxed) |
 | Echo | `safe` | Transport test only; no admin wrapper |
 | Manual | `safe` | Bridge admin flow disabled; actual normal-backend permissions are the operator's responsibility |
 

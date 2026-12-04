@@ -178,12 +178,12 @@ actual user, not in an isolation sandbox. Existing installs gain no action
 rights automatically. See [docs/onboarding.md](docs/onboarding.md) for interactive backend discovery
 and access levels, [docs/codex.md](docs/codex.md) for Codex permissions and
 configuration, and [docs/antigravity.md](docs/antigravity.md) for the
-Antigravity (`agy`) backend (`safe` and `safe+actions`).
+Antigravity (`agy`) backend (`safe`, `safe+actions` and `safe+general`).
 
 ### Prepare a workspace for TOTP-approved actions
 
-For an explicitly opted-in **third permission level**, Claude `safe+general`
-and Codex `readonly+general` can execute a whole TOTP-approved task with general
+For an explicitly opted-in **third permission level**, Claude/Antigravity
+`safe+general` and Codex `readonly+general` can execute a whole TOTP-approved task with general
 user shell/file rights — including creating new user services and timers.
 **Not a sandbox:** the task directory does not restrict host file access.
 See [General user agent: permissions, setup and risks](docs/general-agent.md)

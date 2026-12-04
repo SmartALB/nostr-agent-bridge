@@ -186,14 +186,14 @@ class AntigravityBackendTests(unittest.TestCase):
         self.assertIn("NOSTR_ENABLE_ADMIN=0", env_text)
 
     def test_unsupported_modes_for_agy_are_rejected_without_writes(self):
-        for mode in ("safe+admin-ro", "readonly", "readonly+actions"):
+        for mode in ("safe+admin-ro", "readonly", "readonly+actions", "readonly+general"):
             with self.subTest(mode=mode), patch.object(init_bridge.ns.Keys, "generate") as generate, redirect_stderr(io.StringIO()):
                 self.assertEqual(init_bridge.main(self.args + ["--mode", mode]), 2)
             generate.assert_not_called()
             self.assertFalse((self.root / "config").exists())
 
-    def test_interactive_menu_exposes_safe_and_actions_for_agy(self):
-        for answer, mode in (("1", "safe"), ("2", "safe+actions")):
+    def test_interactive_menu_exposes_three_levels_for_agy(self):
+        for answer, mode in (("1", "safe"), ("2", "safe+actions"), ("3", "safe+general")):
             with patch("builtins.input", return_value=answer), redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(init_bridge.select_access_mode("agy"), mode)
             self.assertNotIn("Unavailable:", output.getvalue())

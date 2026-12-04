@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent / "examples"))
 import claude_general_backend as claude_general
 import codex_general_backend as codex_general
 import general_agent_common as common
+import agy_general_backend as agy_general
 
 
 class WrapperTests(unittest.TestCase):
@@ -83,6 +84,7 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(result, {"response": "done", "conversation_id": None})
         self.assertNotIn("SECRET", str(claude_general.parse_result("SECRET", 1)))
         self.assertNotIn("SECRET", str(codex_general.parse_result("SECRET", 1)))
+        self.assertNotIn("SECRET", str(agy_general.parse_result("SECRET", 1)))
 
     def test_preflight_rejects_missing_cli_capabilities(self):
         for module in (claude_general, codex_general):
@@ -111,7 +113,7 @@ class WrapperTests(unittest.TestCase):
             process.communicate.assert_called_once_with(input="PRIVATE TASK")
 
     def test_invalid_requests_never_launch_any_cli(self):
-        for module in (claude_general, codex_general):
+        for module in (claude_general, codex_general, agy_general):
             with self.subTest(module=module.__name__), \
                     patch.object(common.os, "geteuid", return_value=1000), \
                     patch.object(module, "read_request", side_effect=ValueError("not approved")), \
@@ -135,10 +137,94 @@ class WrapperTests(unittest.TestCase):
                 self.assertEqual(module.check_backend("/cli/tool"), "/cli/tool")
                 self.assertIn("--help", run.call_args.args[0])
 
+    def test_agy_general_profile_is_explicit_session_only_and_not_resumed(self):
+        command = agy_general.build_command("/cli/agy", "gemini-test")
+        settings = json.loads(command[command.index("--settings") + 1])
+        self.assertEqual(settings["toolPermission"], "always-proceed")
+        self.assertEqual(settings["agentMode"], "accept-edits")
+        self.assertEqual(settings["artifactReviewPolicy"], "always-proceed")
+        self.assertTrue(settings["allowNonWorkspaceAccess"])
+        self.assertFalse(settings["enableTerminalSandbox"])
+        self.assertIn("command(*)", settings["permissions"]["allow"])
+        self.assertIn("write_file(*)", settings["permissions"]["allow"])
+        self.assertIn("mcp(*)", settings["permissions"]["deny"])
+        self.assertIn("execute_url(*)", settings["permissions"]["deny"])
+        for flag in ("--sandbox", "--conversation", "--continue", "--resume",
+                     "--dangerously-skip-permissions", "--remote-agent"):
+            self.assertNotIn(flag, command)
+
+    def test_agy_task_is_single_stream_input_not_argv(self):
+        process = Mock(returncode=0)
+        process.communicate.return_value = (json.dumps({
+            "event": "result", "result": {
+                "status": "SUCCESS", "response": "Done", "conversation_id": "ignore-me",
+            },
+        }), "")
+        with patch.object(common.os, "geteuid", return_value=1000), \
+                patch.object(agy_general, "read_request", return_value=self.request(prompt="PRIVATE TASK")), \
+                patch.object(agy_general, "check_backend", return_value="/cli/agy"), \
+                patch.object(agy_general.subprocess, "Popen", return_value=process) as launch, \
+                patch.object(sys, "argv", ["agy_general_backend.py"]), \
+                patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(agy_general.main(), 0)
+        self.assertNotIn("PRIVATE TASK", str(launch.call_args.args[0]))
+        self.assertFalse(launch.call_args.kwargs.get("shell", False))
+        lines = process.communicate.call_args.kwargs["input"].splitlines()
+        self.assertEqual(len(lines), 1)
+        event = json.loads(lines[0])
+        self.assertEqual(event["event"], "user")
+        self.assertIn("PRIVATE TASK", event["message"]["content"])
+        self.assertIn(common.GENERAL_SYSTEM_PROMPT, event["message"]["content"])
+        result = json.loads(output.getvalue())
+        self.assertEqual(result, {"response": "Done", "conversation_id": None})
+
+    def test_agy_preflight_requires_version_options_and_login(self):
+        ready = dict(ready=True, binary="/cli/agy", version="1.5.24", reason="ready")
+        for version, flags, authenticated, expected in (
+            ("1.5.24", " ".join(agy_general.REQUIRED_GENERAL_FLAGS), True, True),
+            ("1.5.23", " ".join(agy_general.REQUIRED_GENERAL_FLAGS), True, False),
+            ("1.5.24", "--help", True, False),
+            ("1.5.24", " ".join(agy_general.REQUIRED_GENERAL_FLAGS), False, False),
+        ):
+            info = dict(ready, ready=authenticated, version=version)
+            with self.subTest(version=version, flags=flags, authenticated=authenticated), \
+                    patch.object(common.os, "geteuid", return_value=1000), \
+                    patch.object(agy_general, "inspect_backend", return_value=info), \
+                    patch.object(agy_general.subprocess, "run", return_value=Mock(
+                        returncode=0, stdout="", stderr=flags)):
+                if expected:
+                    self.assertEqual(agy_general.check_backend("agy"), "/cli/agy")
+                else:
+                    with self.assertRaises(ValueError):
+                        agy_general.check_backend("agy")
+
 
 class SetupTests(unittest.TestCase):
+    def test_interactive_agy_general_checks_selected_profile_and_requires_acknowledgement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "tasks"
+            workspace.mkdir()
+            args = ["--owner", init_bridge.ns.Keys.generate().public_key().to_bech32(),
+                    "--preset", "agy", "--mode", "safe+general",
+                    "--admin-dir", str(workspace), "--config-dir", str(root / "config"),
+                    "--state-dir", str(root / "state"), "--install-dir", str(Path(__file__).parent),
+                    "--bot-name", "test", "--relays", "wss://nos.lol", "--totp-period", "30"]
+            info = {"ready": True, "binary": "/test/agy", "status": "ready"}
+            with patch("sys.stdin.isatty", return_value=True), \
+                    patch.object(init_bridge.Path, "home", return_value=root), \
+                    patch.object(init_bridge, "probe_backend", return_value=info) as probe, \
+                    patch.object(init_bridge.subprocess, "run", return_value=Mock(returncode=0)), \
+                    patch("builtins.input", side_effect=["GENERAL", ""]) as ask, \
+                    patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(init_bridge.main(args), 0)
+            self.assertTrue(probe.call_args.kwargs["general_agent"])
+            self.assertEqual(ask.call_count, 2)
+            self.assertIn("agy_general_backend.py", (root / "config/env").read_text())
+
     def test_general_mode_is_third_choice_and_default_remains_chat(self):
-        for preset, expected in (("claude", "safe+general"), ("codex", "readonly+general")):
+        for preset, expected in (("claude", "safe+general"), ("codex", "readonly+general"),
+                                 ("agy", "safe+general")):
             with patch("builtins.input", return_value="3"), patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(init_bridge.select_access_mode(preset), expected)
         with patch("builtins.input", return_value=""), patch("sys.stdout", new_callable=io.StringIO):
@@ -156,7 +242,8 @@ class SetupTests(unittest.TestCase):
             self.assertFalse(config.exists())
 
     def test_general_setup_keeps_chat_separate_and_sets_task_workdir(self):
-        for preset, mode in (("claude", "safe+general"), ("codex", "readonly+general")):
+        for preset, mode in (("claude", "safe+general"), ("codex", "readonly+general"),
+                             ("agy", "safe+general")):
             with self.subTest(preset=preset), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 workspace = root / "tasks"
