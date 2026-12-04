@@ -23,6 +23,22 @@ import totp_util
 DEFAULT_RELAYS = "wss://nos.lol,wss://relay.damus.io"
 DEFAULT_BOT_NAME = "Nostr Agent Bridge"
 
+
+def styled(text: str, code: str = "1;36") -> str:
+    """Use optional ANSI styling, never cursor control or terminal clearing."""
+    if sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM", "") not in ("", "dumb"):
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+
+def setup_section(number: int, title: str, description: str = "") -> None:
+    print()
+    print(styled(f"[{number}/5] {title}"))
+    print("-" * 60)
+    if description:
+        print(description)
+
+
 CODEX_SAFE_MODE_ERROR = (
     "Codex tool-free safe mode is not supported: no verified public Codex CLI interface "
     "disables all model tools and inherited integrations. A read-only sandbox "
@@ -316,7 +332,7 @@ def build_env_text(
 
 def prompt_value(label: str, default: str | None = None) -> str:
     suffix = f" [{default}]" if default is not None else ""
-    answer = input(f"{label}{suffix}: ").strip()
+    answer = input(styled(f"  > {label}{suffix}: ", "1")).strip()
     return answer if answer else (default or "")
 
 
@@ -375,7 +391,8 @@ def select_backend(backends: dict[str, dict[str, Any]]) -> str:
         (("claude", "Claude Code"), ("codex", "Codex CLI"), ("agy", "Antigravity")), 1
     ):
         info = backends[preset]
-        print(f"  {number}. {label}: {info['status']}")
+        status = styled(info["status"], "32" if info["ready"] else "33")
+        print(f"  {number}. {label}: {status}")
     print("  4. Echo: transport test only; no AI account or model usage")
     print("  5. Manual: your own wrapper; permissions/authentication not checked")
     default = next((name for name in ("claude", "codex", "agy") if backends[name]["ready"]), "echo")
@@ -384,7 +401,7 @@ def select_backend(backends: dict[str, dict[str, Any]]) -> str:
 
 
 def select_access_mode(preset: str) -> str:
-    print("Choose access level:")
+    print("\n" + styled("Choose access level:"))
     print("  1. Without admin capabilities [default]")
     if preset == "agy":
         print("     Chat only: strict permission deny rules + sandbox (no file/command/MCP tools).")
@@ -465,8 +482,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def show_totp_setup(secret: str, uri: str, period: int, env_path: Path, *,
                     interactive: bool) -> bool:
     """Make authenticator enrollment explicit without changing stored keys."""
-    print("\n" + "=" * 68)
-    print("IMPORTANT: SET UP YOUR AUTHENTICATOR BEFORE USING ADMIN ACTIONS")
+    print("\n" + styled("=" * 68, "1;33"))
+    print(styled("IMPORTANT: SET UP YOUR AUTHENTICATOR BEFORE USING ADMIN ACTIONS", "1;33"))
     print("=" * 68)
     print("A dedicated TOTP secret has been generated and saved.")
     print("Keep the following secret and URI private; do not share screenshots or logs.")
@@ -528,6 +545,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     interactive = sys.stdin.isatty()
+    if interactive:
+        print(styled("\nN O S T R   A G E N T   B R I D G E"))
+        print("First-time setup · encrypted chat, local agent")
+        print("Five steps. Enter accepts [defaults]. Ctrl+C exits.")
+        print("This wizard configures the bridge; it does not start the service.")
+        setup_section(1, "Your Nostr identity",
+                      "Use your chat client's PUBLIC key (npub), never its private nsec.")
 
     owner_raw = args.owner
     if not owner_raw:
@@ -541,6 +565,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Invalid owner public key: {exc}", file=sys.stderr)
         return 2
 
+    if interactive:
+        setup_section(2, "Agent & permissions",
+                      "Choose a backend, then the least access you need. No model requests are made during checks.")
     preset = args.preset
     backends = {}
     if not preset:
@@ -630,8 +657,24 @@ def main(argv: list[str] | None = None) -> int:
     admin_dir: Path | None = None
     actions_command = ""
     totp_period = 30
+    if interactive:
+        setup_section(3, "Action scope & approval",
+                      "Additional permissions are optional and require a fresh TOTP approval per task."
+                      if admin_enabled else
+                      "Chat-only selected: no admin workspace or TOTP enrollment needed.")
     if admin_enabled:
         raw_admin_dir = args.admin_dir
+        if interactive and actions_mode:
+            example_workspace = Path.home() / "nostr-test"
+            print("\nTOTP actions need a dedicated workspace directory that already exists.")
+            print("This is where approved file actions may list, read and write files;")
+            print("it is NOT a directory for storing your TOTP secret.")
+            print("Create it first in a second terminal, for example:")
+            print(f"  mkdir -p -- {shlex.quote(str(example_workspace))}")
+            print(f"Then enter this absolute path below: {example_workspace}")
+            print("Do not use your whole home directory or a folder containing secrets.")
+            print("The wizard does not create this directory automatically.")
+            print("Chat-only mode needs no action workspace (choose without admin capabilities).\n")
         if raw_admin_dir is None:
             if not sys.stdin.isatty():
                 print(f"--admin-dir is required with --mode {mode} in non-interactive mode.", file=sys.stderr)
@@ -694,6 +737,9 @@ def main(argv: list[str] | None = None) -> int:
             print("--totp-period must be between 15 and 300 seconds.", file=sys.stderr)
             return 2
 
+    if interactive:
+        setup_section(4, "Relay connection & bot name",
+                      "Outbound connections only. The defaults are suitable for a first test.")
     relays_raw = args.relays
     if relays_raw is None:
         relays_raw = (
@@ -776,7 +822,16 @@ def main(argv: list[str] | None = None) -> int:
 
     venv_py = args.install_dir / ".venv" / "bin" / "python"
     bot_script = args.install_dir / "nostr_bot.py"
+    if interactive:
+        setup_section(5, "Configuration saved & next steps",
+                      "Files are saved privately. The service has not been started by this wizard.")
+    print(styled("Configuration saved.", "1;32"))
     print(f"Configured {env_path} and {routing_path} (mode 0600).")
+    print(f"  Backend:     {preset}")
+    print(f"  Access:      {mode}")
+    print(f"  Relays:      {', '.join(relays)}")
+    print(f"  Workspace:   {admin_dir if admin_enabled else '(none; no admin capabilities)'}")
+    print(f"  TOTP:        {str(totp_period) + 's; enrollment required below' if admin_enabled else 'not enabled'}")
     print(f"Bot npub (send NIP-17 DMs here): {bot_npub}")
     if admin_enabled:
         print(f"Admin mode: {mode} (workspace={admin_dir}, TOTP period={totp_period}s)")
@@ -786,7 +841,11 @@ def main(argv: list[str] | None = None) -> int:
         if not show_totp_setup(totp_secret, otpauth_uri, totp_period, env_path,
                                interactive=interactive):
             return 1
-    print("Next steps:")
+    print(styled("Next steps:"))
+    print("  - Optional plugin/user-service walkthrough (notes + harmless test service):")
+    print("      https://github.com/SmartALB/nostr-agent-bridge/blob/main/docs/plugins-and-services.md")
+    print("    New to plugins/systemd? Consider step-by-step AI help using that guide.")
+    print("    Review commands; never share your env file, private keys or TOTP secret/URI.")
     if preset == "manual" and explicit_command is None:
         print(f"  1. Edit AGENT_COMMAND in {env_path}")
     print("  - Start for a test (no autostart; sends the initial hello DM once listening):")
@@ -794,6 +853,9 @@ def main(argv: list[str] | None = None) -> int:
     print("  - Or explicitly enable autostart:")
     print("      systemctl --user enable --now nostr-agent-bridge.service")
     print("      journalctl --user -u nostr-agent-bridge.service -f")
+    print("    Closing the terminal or pressing Ctrl+C in the log viewer does not stop the service.")
+    print("  - Stop the bot:")
+    print("      systemctl --user stop nostr-agent-bridge.service")
     print("  - Optional: re-send the hello DM manually while the service is running:")
     print(f"      {venv_py} {bot_script} --send-hello")
     return 0

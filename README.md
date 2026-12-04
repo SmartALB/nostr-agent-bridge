@@ -180,6 +180,29 @@ and access levels, [docs/codex.md](docs/codex.md) for Codex permissions and
 configuration, and [docs/antigravity.md](docs/antigravity.md) for the
 Antigravity (`agy`) backend (`safe` and `safe+actions`).
 
+### Prepare a workspace for TOTP-approved actions
+
+If you select **With TOTP-approved additional permissions** (`safe+actions`
+or `readonly+actions`), you need a **separate, already existing working
+directory**. The wizard does not create it automatically. For a first test,
+create one in a second terminal:
+
+```sh
+mkdir -p "$HOME/nostr-test"
+```
+
+At `Dedicated existing workspace for TOTP actions`, enter its absolute path,
+for example `/home/alb/nostr-test` if your username is `alb`. For scripted
+setup, pass `--admin-dir "$HOME/nostr-test"`.
+
+This is the scope for TOTP-approved file listing, reading and writing — **not
+the storage location for the TOTP secret**. Use a test folder without sensitive
+data, not your whole home directory or a secrets directory. The TOTP secret
+is saved separately in `~/.config/nostr-agent-bridge/env`.
+
+**Chat-only mode needs no action workspace.** The separate `safe+admin-ro`
+mode instead asks for an existing directory to inspect read-only.
+
 For an existing custom backend wrapper, bind it directly during setup:
 
 ```bash
@@ -361,6 +384,12 @@ Bundled reference plugins live under [`plugins/`](plugins/):
 
 See [`plugins/README.md`](plugins/README.md) for the protocol, security model,
 and example `plugins.json`.
+
+New to plugins or systemd? Follow the
+[step-by-step plugin and user-service guide](docs/plugins-and-services.md):
+enable a notes plugin, create a harmless test service, allowlist it, test TOTP
+approval and undo the setup. It also explains how to ask an AI assistant for
+help safely — without sharing secrets or granting unnecessary permissions.
 
 ## Upgrades & backwards compatibility
 

@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import io
+import os
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -10,6 +12,32 @@ import totp_util
 
 
 class TotpSetupTests(unittest.TestCase):
+    def test_terminal_style_respects_no_color_and_redirected_output(self):
+        for tty, term, no_color, expected in (
+            (True, "xterm-256color", False, True),
+            (True, "xterm-256color", True, False),
+            (False, "xterm-256color", False, False),
+            (True, "dumb", False, False),
+            (True, "", False, False),
+        ):
+            with self.subTest(tty=tty, term=term, no_color=no_color):
+                env = {"TERM": term}
+                if no_color:
+                    env["NO_COLOR"] = ""
+                with patch.dict(os.environ, env, clear=True), \
+                        patch("sys.stdout.isatty", return_value=tty):
+                    text = init_bridge.styled("Example")
+                self.assertEqual("\033[" in text, expected)
+                self.assertIn("Example", text)
+
+    def test_section_is_readable_without_color(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            init_bridge.setup_section(2, "Agent & permissions", "Choose safely.")
+        self.assertIn("[2/5] Agent & permissions", output.getvalue())
+        self.assertIn("Choose safely.", output.getvalue())
+        self.assertNotIn("\033", output.getvalue())
+
     def show(self, *, interactive=False, period=30):
         # Public test fixture, never a deployment secret.
         secret = "JBSWY3DPEHPK3PXP"
@@ -57,6 +85,36 @@ class TotpSetupTests(unittest.TestCase):
         self.assertIn("Period: 60s", output)
         self.assertIn("period=60", output)
         self.assertIn("Aegis", output)
+
+    def test_workspace_guidance_precedes_prompt_and_does_not_create_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "not-created"
+            args = [
+                "--owner", init_bridge.ns.Keys.generate().public_key().to_bech32(),
+                "--preset", "claude", "--mode", "safe+actions",
+                "--config-dir", str(root / "config"),
+                "--state-dir", str(root / "state"),
+            ]
+            output = io.StringIO()
+
+            def answer(prompt):
+                text = output.getvalue()
+                self.assertIn("mkdir -p --", text)
+                self.assertIn("NOT a directory for storing your TOTP secret", text)
+                self.assertIn("Chat-only mode needs no action workspace", text)
+                self.assertIn("Dedicated existing workspace", prompt)
+                return str(workspace)
+
+            with patch("sys.stdin.isatty", return_value=True), \
+                    patch.object(init_bridge, "probe_backend", return_value={
+                        "ready": True, "binary": "/test/claude", "status": "ready"}), \
+                    patch("builtins.input", side_effect=answer), \
+                    redirect_stdout(output), patch("sys.stderr", new_callable=io.StringIO):
+                result = init_bridge.main(args)
+            self.assertEqual(result, 2)
+            self.assertFalse(workspace.exists())
+            self.assertFalse((root / "config/env").exists())
 
 
 if __name__ == "__main__":

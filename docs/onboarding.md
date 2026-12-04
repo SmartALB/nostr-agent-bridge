@@ -10,6 +10,13 @@ Run the setup helper in a terminal after installation:
 Setup should be run as the same unprivileged user that will run the bridge.
 CLI authentication must already have been completed interactively.
 
+The interactive wizard groups setup into five steps: owner identity,
+backend/permissions, optional action scope, connection/name, and a final summary
+with authenticator enrollment when needed. Press Enter to accept a displayed
+default. Colors are optional: `NO_COLOR=1` disables them, and redirected output
+or a `dumb` terminal stays plain text. Scripted setup does not show the interactive
+step headers or add prompts. No extra UI dependency is required.
+
 ## Backend selection
 
 The interactive setup checks supported CLI backends without invoking a model.
@@ -63,6 +70,15 @@ isolation sandbox.
 
 ## Scripted setup
 
+For action modes (`safe+actions` or `readonly+actions`), prepare a separate
+existing workspace before setup, for example with `mkdir -p "$HOME/nostr-test"`
+in a second terminal. Enter its absolute path at the workspace prompt, or pass
+`--admin-dir "$HOME/nostr-test"`. The wizard does not create the directory.
+Approved actions can list, read and write files there; do not choose your whole
+home directory or a folder containing secrets. This workspace is not for the
+TOTP secret, which is stored in the private `env` configuration.
+Chat-only mode does not need an action workspace.
+
 Use explicit backend and access settings for reproducible non-interactive setup:
 
 ```sh
@@ -88,6 +104,11 @@ Claude's scoped read-only admin mode. Interactive setup validates the required
 wrapper files and executable permissions before writing configuration.
 
 ## Privacy and lifecycle
+
+For optional next steps, see
+[First plugin and user service](plugins-and-services.md). It walks through the
+bundled notes plugin and a harmless TOTP-controlled test service, including
+permission boundaries, cleanup and advice for getting AI assistance safely.
 
 ### Enroll the TOTP authenticator before starting
 

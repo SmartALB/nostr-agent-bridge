@@ -6,6 +6,10 @@
 Plugins are **never enabled automatically**. If `plugins.json` does not exist,
 the bridge runs with zero plugins active.
 
+For a complete first setup with notes, a harmless demo user service, TOTP
+approval and cleanup, follow
+[First plugin and user service](../docs/plugins-and-services.md).
+
 ## Security model
 
 - **Process isolation:** plugins run as separate child processes with no shell
