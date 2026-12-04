@@ -70,10 +70,13 @@ isolation sandbox.
 
 ## Scripted setup
 
-For action modes (`safe+actions` or `readonly+actions`), prepare a separate
-existing workspace before setup, for example with `mkdir -p "$HOME/nostr-test"`
-in a second terminal. Enter its absolute path at the workspace prompt, or pass
-`--admin-dir "$HOME/nostr-test"`. The wizard does not create the directory.
+For action modes (`safe+actions` or `readonly+actions`), the interactive wizard
+offers `$HOME/nostr-test` as the workspace default. Press Enter to accept it or
+enter your own absolute path. If it is missing, the wizard validates the path
+and asks before creating it with mode `0700` (default: No).
+With an explicit `--admin-dir`, the directory must already exist; scripted setup
+never creates it. For example, run `mkdir -p "$HOME/nostr-test"` first, then pass
+`--admin-dir "$HOME/nostr-test"`.
 Approved actions can list, read and write files there; do not choose your whole
 home directory or a folder containing secrets. This workspace is not for the
 TOTP secret, which is stored in the private `env` configuration.

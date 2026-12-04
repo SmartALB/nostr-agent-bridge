@@ -183,17 +183,22 @@ Antigravity (`agy`) backend (`safe` and `safe+actions`).
 ### Prepare a workspace for TOTP-approved actions
 
 If you select **With TOTP-approved additional permissions** (`safe+actions`
-or `readonly+actions`), you need a **separate, already existing working
-directory**. The wizard does not create it automatically. For a first test,
-create one in a second terminal:
+or `readonly+actions`), you need a **separate working directory**. The interactive
+wizard suggests `$HOME/nostr-test`: **press Enter to use it**, or enter your own
+absolute path. For example, user `alb` sees `/home/alb/nostr-test`.
+If the chosen directory does not exist, the wizard asks whether to create it
+with private permissions (`0700`). Creation requires an explicit `y` or `yes`;
+the default is **No**. Existing directories are reused without changing their
+permissions.
+
+Scripted setup with `--admin-dir` still requires an existing directory and
+never creates it automatically. Prepare it first, for example:
 
 ```sh
 mkdir -p "$HOME/nostr-test"
 ```
 
-At `Dedicated existing workspace for TOTP actions`, enter its absolute path,
-for example `/home/alb/nostr-test` if your username is `alb`. For scripted
-setup, pass `--admin-dir "$HOME/nostr-test"`.
+Then pass `--admin-dir "$HOME/nostr-test"`.
 
 This is the scope for TOTP-approved file listing, reading and writing — **not
 the storage location for the TOTP secret**. Use a test folder without sensitive

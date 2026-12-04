@@ -100,13 +100,16 @@ class TotpSetupTests(unittest.TestCase):
 
             def answer(prompt):
                 text = output.getvalue()
-                self.assertIn("mkdir -p --", text)
+                self.assertIn("Default:", text)
                 self.assertIn("NOT a directory for storing your TOTP secret", text)
                 self.assertIn("Chat-only mode needs no action workspace", text)
-                self.assertIn("Dedicated existing workspace", prompt)
+                if "Create workspace" in prompt:
+                    return ""
+                self.assertIn("Dedicated workspace", prompt)
                 return str(workspace)
 
             with patch("sys.stdin.isatty", return_value=True), \
+                    patch.object(init_bridge.Path, "home", return_value=root), \
                     patch.object(init_bridge, "probe_backend", return_value={
                         "ready": True, "binary": "/test/claude", "status": "ready"}), \
                     patch("builtins.input", side_effect=answer), \
@@ -115,6 +118,40 @@ class TotpSetupTests(unittest.TestCase):
             self.assertEqual(result, 2)
             self.assertFalse(workspace.exists())
             self.assertFalse((root / "config/env").exists())
+
+    def test_workspace_default_and_custom_creation_require_consent(self):
+        for custom in (False, True):
+            with self.subTest(custom=custom), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                target = root / ("custom" if custom else "nostr-test")
+                with patch.object(init_bridge.Path, "home", return_value=root), \
+                        patch("builtins.input", side_effect=[str(target) if custom else "", "yes"]), \
+                        redirect_stdout(io.StringIO()):
+                    result = init_bridge.choose_actions_workspace([])
+                self.assertEqual(result, target)
+                self.assertTrue(target.is_dir())
+                self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+
+    def test_existing_workspace_needs_no_creation_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "existing"
+            target.mkdir()
+            with patch.object(init_bridge.Path, "home", return_value=root), \
+                    patch("builtins.input", return_value=str(target)) as ask:
+                self.assertEqual(init_bridge.choose_actions_workspace([]), target)
+            ask.assert_called_once()
+
+    def test_protected_missing_workspace_is_rejected_before_creation_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / ".ssh" / "workspace"
+            with patch.object(init_bridge.Path, "home", return_value=root), \
+                    patch("builtins.input", return_value=str(target)) as ask:
+                with self.assertRaises(ValueError):
+                    init_bridge.choose_actions_workspace([])
+            ask.assert_called_once()
+            self.assertFalse(target.exists())
 
 
 if __name__ == "__main__":

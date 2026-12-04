@@ -267,8 +267,11 @@ def resolve_codex_actions_command(install_dir: Path, workspace: Path, services: 
     return resolve_actions_command("codex", install_dir, workspace, services, codex_bin, protected_dirs)
 
 
-def validate_actions_workspace(workspace: Path, protected_dirs: list[Path]) -> Path:
-    if not workspace.is_absolute() or not workspace.is_dir() or workspace.is_symlink():
+def validate_actions_workspace(workspace: Path, protected_dirs: list[Path], *,
+                               allow_missing: bool = False) -> Path:
+    missing = not workspace.exists() and not workspace.is_symlink()
+    if (not workspace.is_absolute() or workspace.is_symlink()
+            or (not workspace.is_dir() and not (allow_missing and missing))):
         raise ValueError("--admin-dir must be an existing absolute, non-symlink workspace.")
     resolved, home = workspace.resolve(), Path.home().resolve()
     protected = [home / ".config", home / ".local", home / ".codex", home / ".claude", home / ".gemini",
@@ -279,6 +282,22 @@ def validate_actions_workspace(workspace: Path, protected_dirs: list[Path]) -> P
     ):
         raise ValueError("--admin-dir must be a dedicated workspace below HOME, not home/config/state/credentials.")
     return workspace
+
+
+def choose_actions_workspace(protected_dirs: list[Path]) -> Path:
+    """Offer a default, validate before creating, and require explicit consent."""
+    workspace = Path(prompt_value(
+        "Dedicated workspace for TOTP actions (Enter = default, or enter your own path)",
+        str(Path.home() / "nostr-test"),
+    )).expanduser()
+    validate_actions_workspace(workspace, protected_dirs, allow_missing=True)
+    if not workspace.exists():
+        answer = prompt_value(f"Create workspace {workspace} with private permissions? (y/N)", "N")
+        if answer.casefold() not in {"y", "yes"}:
+            raise ValueError("Workspace was not created. Choose an existing directory or approve creation.")
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=False)
+        print(f"Created workspace: {workspace}")
+    return validate_actions_workspace(workspace, protected_dirs)
 
 
 def build_env_text(
@@ -665,27 +684,29 @@ def main(argv: list[str] | None = None) -> int:
     if admin_enabled:
         raw_admin_dir = args.admin_dir
         if interactive and actions_mode:
-            example_workspace = Path.home() / "nostr-test"
-            print("\nTOTP actions need a dedicated workspace directory that already exists.")
+            print("\nTOTP actions need a dedicated workspace directory.")
             print("This is where approved file actions may list, read and write files;")
             print("it is NOT a directory for storing your TOTP secret.")
-            print("Create it first in a second terminal, for example:")
-            print(f"  mkdir -p -- {shlex.quote(str(example_workspace))}")
-            print(f"Then enter this absolute path below: {example_workspace}")
+            print(f"Default: {Path.home() / 'nostr-test'} (Enter), or choose your own absolute path.")
             print("Do not use your whole home directory or a folder containing secrets.")
-            print("The wizard does not create this directory automatically.")
+            print("If your chosen directory is missing, the wizard asks before creating it.")
             print("Chat-only mode needs no action workspace (choose without admin capabilities).\n")
         if raw_admin_dir is None:
             if not sys.stdin.isatty():
                 print(f"--admin-dir is required with --mode {mode} in non-interactive mode.", file=sys.stderr)
                 return 2
-            raw_admin_dir = Path(
-                prompt_value(
-                    ("Dedicated existing workspace for TOTP actions" if actions_mode
-                     else "Directory allowed for TOTP read-only admin inspection"),
-                    None if actions_mode else str(Path.home() / "Documents"),
-                )
-            )
+            if actions_mode:
+                try:
+                    raw_admin_dir = choose_actions_workspace(
+                        [args.install_dir, args.config_dir, args.state_dir])
+                except (ValueError, OSError) as exc:
+                    print(str(exc), file=sys.stderr)
+                    return 2
+            else:
+                raw_admin_dir = Path(prompt_value(
+                    "Directory allowed for TOTP read-only admin inspection",
+                    str(Path.home() / "Documents"),
+                ))
         admin_dir = raw_admin_dir.expanduser()
         if not admin_dir.is_absolute() or not admin_dir.is_dir():
             print(f"--admin-dir must be an existing absolute directory: {admin_dir}", file=sys.stderr)

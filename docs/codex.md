@@ -85,7 +85,9 @@ On a fresh installation, opt in explicitly:
   --allow-service my-service.service
 ```
 
-The workspace **must already exist**, be owned by the user, and be a dedicated
+With an explicit `--admin-dir`, the workspace **must already exist**. Interactive
+setup offers `$HOME/nostr-test` or a custom path and can create a missing workspace
+after explicit confirmation. The workspace should be owned by the user and be a dedicated
 directory below HOME. HOME itself, config/state/credential directories and
 their ancestors are rejected. Setup also excludes its effective custom
 install/config/state directories and passes those exclusions to the executor.
