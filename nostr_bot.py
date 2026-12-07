@@ -167,6 +167,7 @@ AUTO_HELLO_ON_FIRST_START = os.environ.get(
 UNAUTHORIZED_LOG_INTERVAL_SECONDS = 60.0
 UNAUTHORIZED_LOG_MAX_ENTRIES = 256
 NEED_ADMIN_RE = re.compile(r"\[\[NEED_ADMIN:\s*(.+?)\s*\]\]", re.S)
+NEED_ADMIN_MAX_CHARS = 2000
 
 
 def _is_relay_connected(status: object) -> bool:
@@ -195,7 +196,7 @@ def extract_need_admin(response: str) -> tuple[str, str | None]:
     match = NEED_ADMIN_RE.search(response)
     if not match:
         return response.strip(), None
-    admin_task = " ".join(match.group(1).split()).strip()[:300]
+    admin_task = " ".join(match.group(1).split()).strip()[:NEED_ADMIN_MAX_CHARS]
     cleaned = NEED_ADMIN_RE.sub("", response).strip()
     return cleaned, (admin_task or None)
 

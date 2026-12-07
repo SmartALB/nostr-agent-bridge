@@ -123,3 +123,15 @@ class NaturalActionTests(unittest.IsolatedAsyncioTestCase):
                 nostr_bot.sender_ai_state(nostr_bot.load_bot_state(), self.sender.to_hex()).get("conversation_id"),
                 "chat-conv-123",
             )
+
+    def test_extract_need_admin_preserves_detailed_tasks(self):
+        detailed_task = "Create systemd user service and timer for Wake-on-LAN: " + ("x" * 500)
+        cleaned, extracted = nostr_bot.extract_need_admin(
+            f"Ich richte das ein.\n[[NEED_ADMIN: {detailed_task}]]"
+        )
+        self.assertEqual(cleaned, "Ich richte das ein.")
+        self.assertEqual(extracted, detailed_task)
+
+        oversized = "a" * (nostr_bot.NEED_ADMIN_MAX_CHARS + 250)
+        _, capped = nostr_bot.extract_need_admin(f"[[NEED_ADMIN: {oversized}]]")
+        self.assertEqual(len(capped), nostr_bot.NEED_ADMIN_MAX_CHARS)
