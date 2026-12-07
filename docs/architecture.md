@@ -61,7 +61,10 @@ of the NIP-17 protocol itself.
 - **Relays are untrusted.** Duplicate, delayed, malformed, and replayed events
   are expected.
 - **Message senders are untrusted.** The allowlist is a transport filter;
-  command execution and approvals are currently owner-only.
+  command execution requires either the fixed owner or a registered member role.
+  Transport-only allowlist keys still receive no command rights. Members have
+  independent TOTP enrollment/replay/lockout; management remains owner-only.
+  See [reconfiguration and users](reconfigure-and-users.md).
 - **Agent output is untrusted.** The bridge returns it as text and recognizes
   only its own narrowly scoped admin marker.
 - **External content is untrusted.** Email, web, media, and document content

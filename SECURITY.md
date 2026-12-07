@@ -12,8 +12,16 @@ contact channel.
 - Use a dedicated Nostr key for the bridge.
 - Keep `~/.config/nostr-agent-bridge/env` mode `0600`.
 - Allowlist explicit sender public keys.
-- Use one explicitly configured owner key. All commands and approvals are
-  owner-only in the alpha release.
+- Use one explicitly configured owner key. Remote user and plugin management
+  remain owner-only. Additional members require an explicit role in the private
+  `users.json`; the legacy transport allowlist does not grant command rights.
+- Action members must enroll independent TOTP secrets. Their replay cursors and
+  lockouts are separate from the owner and shared across their action types.
+- Operator access never falls back to a general-agent backend. Enabled plugins
+  and their data are shared, not per-user sandboxes. A general user running as
+  the bridge OS account can read/alter the registry and other users' secrets.
+  Use separate OS identities/instances for mutually untrusted users.
+  See [docs/reconfigure-and-users.md](docs/reconfigure-and-users.md).
 - Prefer NIP-17-only mode unless legacy compatibility is required.
 - Run the safe agent profile without sudo.
 - Treat the admin flow as approval for one stored task, not as a timed general

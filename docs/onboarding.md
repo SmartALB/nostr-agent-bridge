@@ -10,6 +10,10 @@ Run the setup helper in a terminal after installation:
 Setup should be run as the same unprivileged user that will run the bridge.
 CLI authentication must already have been completed interactively.
 
+Already configured? Use `configure_bridge.py` instead of starting over with
+`--force`. The [reconfiguration and users guide](reconfigure-and-users.md)
+explains key-preserving settings changes, member roles and per-user TOTP.
+
 The interactive wizard groups setup into five steps: owner identity,
 backend/permissions, optional action scope, connection/name, and a final summary
 with authenticator enrollment when needed. Press Enter to accept a displayed

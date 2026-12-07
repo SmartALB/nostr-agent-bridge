@@ -23,9 +23,14 @@ approval and cleanup, follow
   collide with another plugin.
 - **Built-in TOTP gating:** set `"requires_totp": true` to gate an entire
   plugin, or `"totp_subcommands": ["start", "stop", "restart"]` to keep
-  read-only subcommands (like `status` or `list`) fast while enforcing owner-only
+  read-only subcommands (like `status` or `list`) fast for the owner while enforcing
   6-digit TOTP approval, replay protection, and persistent lockout for mutating
   subcommands.
+- Registered operator/general members require their own TOTP for **every**
+  plugin call, even when the owner can invoke it without a code. Chat members
+  cannot invoke plugins. Plugin enable/disable management remains owner-only.
+  Plugins and their data are shared resources; see
+  [member roles](../docs/reconfigure-and-users.md).
 - **Strict timeout:** plugins are terminated as a full process group if they
   exceed `timeout_seconds` (`1..120`, default `15`).
 

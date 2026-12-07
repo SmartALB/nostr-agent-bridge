@@ -579,7 +579,8 @@ def main(argv: list[str] | None = None) -> int:
     if has_configured_secret(env_path) and not args.force:
         print(
             f"Refusing to overwrite already configured {env_path}. "
-            "Pass --force to regenerate the bot keypair and config.",
+            "Use configure_bridge.py for key-preserving changes. "
+            "Pass --force only to deliberately regenerate the bot keypair and config.",
             file=sys.stderr,
         )
         return 1
@@ -941,6 +942,8 @@ def main(argv: list[str] | None = None) -> int:
                                interactive=interactive):
             return 1
     print(styled("Next steps:"))
+    print("  - Reconfigure later without replacing bot keys / owner TOTP:")
+    print(f"      {venv_py} {args.install_dir / 'configure_bridge.py'}")
     print("  - Optional plugin/user-service walkthrough (notes + harmless test service):")
     print("      https://github.com/SmartALB/nostr-agent-bridge/blob/main/docs/plugins-and-services.md")
     print("    New to plugins/systemd? Consider step-by-step AI help using that guide.")

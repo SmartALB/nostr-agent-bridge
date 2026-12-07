@@ -84,8 +84,11 @@ Most remote interfaces for local CLI AI agents force an awkward trade-off:
 - optional opt-in subprocess plugins (`plugins.json`, with optional TOTP gating)
 - lightweight JSON i18n (`i18n/en.json` default + `i18n/de.json`, configured via `NOSTR_LANGUAGE`)
 
-All commands are currently owner-only. Extra allowlist keys are accepted at the
-transport boundary but cannot execute bridge commands.
+The fixed owner manages the deployment. Additional users can be registered with
+`chat`, `operator` or `general` roles and their own TOTP authenticators.
+Legacy transport-allowlist keys alone still cannot execute commands.
+See [Reconfiguration and user management](docs/reconfigure-and-users.md) for
+the local wizard, owner-chat commands and important shared-host security limits.
 
 ## Architecture
 
@@ -234,6 +237,17 @@ preset still writes a placeholder that must be replaced before starting.
 
 `init_bridge.py` refuses to overwrite an already configured `env` file unless
 `--force` is passed.
+
+For later changes, use the key-preserving configuration wizard instead:
+
+```sh
+~/.local/share/nostr-agent-bridge/.venv/bin/python \
+  ~/.local/share/nostr-agent-bridge/configure_bridge.py
+```
+
+It manages additional user keys/roles/TOTP and basic bot settings without
+replacing the bot identity or owner secret. See
+[the reconfiguration guide](docs/reconfigure-and-users.md).
 
 The installer does not overwrite an existing environment file. It installs:
 

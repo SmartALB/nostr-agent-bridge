@@ -68,6 +68,7 @@ def load_env_file(path: Path) -> None:
 load_env_file(ENV_FILE)
 
 import nostr_sdk as ns
+from member_access import MembershipMixin
 
 from i18n_util import t
 from plugin_runner import (
@@ -105,6 +106,7 @@ IDEMPOTENCY_DB_FILE = Path(
 PLUGINS_CONFIG_FILE = Path(
     os.environ.get("NOSTR_PLUGINS_FILE", str(CONFIG_DIR / "plugins.json"))
 )
+USERS_FILE = Path(os.environ.get("NOSTR_USERS_FILE", str(CONFIG_DIR / "users.json")))
 USER_PLUGINS_DIR = Path(
     os.environ.get("NOSTR_USER_PLUGINS_DIR", str(CONFIG_DIR / "plugins"))
 )
@@ -128,6 +130,8 @@ AGENT_ADMIN_COMMAND = os.environ.get("AGENT_ADMIN_COMMAND", "").strip()
 AGENT_WORKDIR = os.environ.get("AGENT_WORKDIR", AGY_WORKDIR)
 AGENT_ADMIN_WORKDIR = os.environ.get("AGENT_ADMIN_WORKDIR", AGENT_WORKDIR)
 GENERAL_AGENT_ENABLED = os.environ.get("NOSTR_GENERAL_AGENT_ENABLED", "0") == "1"
+AGENT_SCOPED_COMMAND = os.environ.get("AGENT_SCOPED_COMMAND", "").strip()
+AGENT_SCOPED_WORKDIR = os.environ.get("AGENT_SCOPED_WORKDIR", AGENT_WORKDIR)
 AGENT_TIMEOUT_SECONDS = int(
     os.environ.get("AGENT_TIMEOUT_SECONDS", str(AGY_TIMEOUT_SECONDS))
 )
@@ -849,7 +853,11 @@ def admin_backend_ready() -> bool:
     if not ADMIN_ENABLED:
         return False
     if AGENT_BACKEND == "agy":
-        return AGY_ADMIN_SETTINGS.is_file()
+        try:
+            return AGY_ADMIN_SETTINGS.is_file() and isinstance(
+                json.loads(AGY_ADMIN_SETTINGS.read_text(encoding="utf-8")), dict)
+        except (OSError, ValueError):
+            return False
     if AGENT_BACKEND == "command":
         return bool(AGENT_ADMIN_COMMAND)
     return False
@@ -862,9 +870,14 @@ def admin_approval_profile() -> str:
         policy = Path(policy_path).read_text(encoding="utf-8") if policy_path else ""
     except OSError:
         policy = "<unreadable>"
+    try:
+        agy_policy = (AGY_ADMIN_SETTINGS.read_text(encoding="utf-8")
+                      if AGENT_BACKEND == "agy" else "")
+    except OSError:
+        agy_policy = "<unreadable>"
     payload = [1, AGENT_BACKEND, ADMIN_ENABLED, GENERAL_AGENT_ENABLED,
                AGENT_ADMIN_COMMAND, AGENT_ADMIN_WORKDIR, policy,
-               str(AGY_ADMIN_SETTINGS)]
+               str(AGY_ADMIN_SETTINGS), agy_policy]
     return hashlib.sha256(json.dumps(payload).encode()).hexdigest()
 
 
@@ -874,7 +887,8 @@ def admin_approval_message(message: str) -> str:
     return message
 
 
-def command_backend_prompt(prompt: str, admin_mode: bool, request_id: str | None) -> str:
+def command_backend_prompt(prompt: str, admin_mode: bool, request_id: str | None,
+                           *, scoped: bool = False) -> str:
     if admin_mode:
         default_context = (
             "Execute only the single owner-approved task and do not broaden its scope."
@@ -890,7 +904,8 @@ def command_backend_prompt(prompt: str, admin_mode: bool, request_id: str | None
                 " If the owner request requires unavailable privileges, end with "
                 "`[[NEED_ADMIN: <short concrete task>]]`."
             )
-    env_name = "AGENT_ADMIN_CONTEXT_FILE" if admin_mode else "AGENT_SAFE_CONTEXT_FILE"
+    env_name = ("AGENT_SCOPED_CONTEXT_FILE" if scoped else
+                "AGENT_ADMIN_CONTEXT_FILE" if admin_mode else "AGENT_SAFE_CONTEXT_FILE")
     configured = os.environ.get(env_name, "").strip()
     if configured:
         context = Path(configured).read_text(encoding="utf-8").strip()
@@ -1059,15 +1074,18 @@ def run_command_backend_sync(
     admin_mode: bool = False,
     model: str | None = None,
     request_id: str | None = None,
+    scoped: bool = False,
 ) -> tuple[str, str | None, str | None]:
     """Run a backend command without a shell using a JSON request on stdin.
 
     The command may return plain text or a JSON object with ``response``,
     optional ``conversation_id``, and optional ``error`` fields.
     """
-    if admin_mode and GENERAL_AGENT_ENABLED:
+    if scoped and (not admin_mode or not ADMIN_ENABLED or not AGENT_SCOPED_COMMAND):
+        return "", None, "Scoped operator backend is not configured."
+    if admin_mode:
         conversation_id = None
-    command_text = AGENT_ADMIN_COMMAND if admin_mode else AGENT_COMMAND
+    command_text = AGENT_SCOPED_COMMAND if scoped else AGENT_ADMIN_COMMAND if admin_mode else AGENT_COMMAND
     setting = "AGENT_ADMIN_COMMAND" if admin_mode else "AGENT_COMMAND"
     if not command_text:
         return "", conversation_id, f"{setting} is not configured."
@@ -1086,7 +1104,7 @@ def run_command_backend_sync(
         return "", conversation_id, f"Agent command is not executable: {executable}"
 
     try:
-        framed_prompt = command_backend_prompt(prompt, admin_mode, request_id)
+        framed_prompt = command_backend_prompt(prompt, admin_mode, request_id, scoped=scoped)
     except (OSError, ValueError) as exc:
         return "", conversation_id, f"Agent policy could not be loaded: {exc}"
     envelope = {
@@ -1104,7 +1122,7 @@ def run_command_backend_sync(
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
     }
-    if admin_mode and GENERAL_AGENT_ENABLED:
+    if admin_mode and GENERAL_AGENT_ENABLED and not scoped:
         if not ADMIN_ENABLED:
             return "", None, "General agent access requires admin mode to be enabled."
         child_env["NOSTR_GENERAL_AGENT_ENABLED"] = "1"
@@ -1117,7 +1135,7 @@ def run_command_backend_sync(
         returncode, stdout, stderr, timed_out = _run_process_group(
             args,
             input_text=json.dumps(envelope),
-            cwd=AGENT_ADMIN_WORKDIR if admin_mode else AGENT_WORKDIR,
+            cwd=AGENT_SCOPED_WORKDIR if scoped else AGENT_ADMIN_WORKDIR if admin_mode else AGENT_WORKDIR,
             env=child_env,
             timeout=AGENT_TIMEOUT_SECONDS,
         )
@@ -1297,7 +1315,10 @@ def stable_request_id(raw_key: str) -> str:
     return f"nostr-{digest[:32]}"
 
 
-class NostrAgentBridge:
+class NostrAgentBridge(MembershipMixin):
+    def _membership_runtime(self):
+        return sys.modules[__name__]
+
     def __init__(
         self,
         keys: ns.Keys,
@@ -1426,7 +1447,8 @@ class NostrAgentBridge:
         request_id: str | None,
     ) -> None:
         if not self._is_owner(sender):
-            raise PermissionError("Admin approval is restricted to the configured owner.")
+            self._queue_member_task(sender, prompt, protocol, request_id)
+            return
         expires_at = time.time() + ADMIN_PENDING_TTL_SECONDS
         sender_hex = sender.to_hex()
         self._pending_admin[sender_hex] = (prompt, expires_at, request_id, protocol)
@@ -1683,10 +1705,30 @@ class NostrAgentBridge:
         admin_mode: bool = False,
         model_override: str | None = None,
         request_id: str | None = None,
+        approved_member_revision: str | None = None,
+        approved_member_profile: str | None = None,
     ) -> None:
         if not prompt.strip():
             return
         sender_hex = sender.to_hex()
+        def member_authorized() -> bool:
+            if self._is_owner(sender):
+                return True
+            member = self._member(sender)
+            return bool(member and (not admin_mode or (
+                self._member_can_admin(sender)
+                and approved_member_revision == member["revision"]
+                and approved_member_profile == self._member_profile(sender)
+                and not (GENERAL_AGENT_ENABLED and member["role"] == "operator"))))
+
+        def run_authorized_backend(conversation, model):
+            # Recheck in the worker too: thread-pool scheduling can wait after
+            # the event-loop check. This does not cancel already started work.
+            if not member_authorized():
+                return "", None, "Membership or task permissions changed; no agent started."
+            return run_agent_sync(prompt, conversation, admin_mode=admin_mode,
+                                  model=model, request_id=request_id)
+
         state_preview = load_bot_state()
         preview_user = sender_ai_state(state_preview, sender_hex)
         configured_mode = str(preview_user.get("model_mode") or "auto")
@@ -1704,6 +1746,9 @@ class NostrAgentBridge:
         )
 
         async with self._agent_lock:
+            if not member_authorized():
+                await self.send_reply(sender, "🔒 Membership or task permissions changed; no agent started.", protocol)
+                return
             # Reload immediately before execution: an earlier parallel turn may
             # have put a model into cooldown while this turn was waiting.
             state = load_bot_state()
@@ -1789,13 +1834,13 @@ class NostrAgentBridge:
                 used_label = model_label
                 used_preset = preset
                 attempt_started = time.monotonic()
+                if not member_authorized():
+                    await self.send_reply(sender, "🔒 Membership changed; no agent started.", protocol)
+                    return
                 response, new_conv_id, err = await asyncio.to_thread(
-                    run_agent_sync,
-                    prompt,
+                    run_authorized_backend,
                     conv_id,
-                    admin_mode=admin_mode,
-                    model=chosen_model,
-                    request_id=request_id,
+                    chosen_model,
                 )
                 error_kind = classify_model_error(err)
 
@@ -1813,12 +1858,9 @@ class NostrAgentBridge:
                         log_content(err),
                     )
                     response, new_conv_id, err = await asyncio.to_thread(
-                        run_agent_sync,
-                        prompt,
+                        run_authorized_backend,
                         None,
-                        admin_mode=admin_mode,
-                        model=chosen_model,
-                        request_id=request_id,
+                        chosen_model,
                     )
                     error_kind = classify_model_error(err)
 
@@ -1959,7 +2001,7 @@ class NostrAgentBridge:
 
             if err:
                 log.error("Agent error (admin=%s): %s", admin_mode, log_content(err, 600))
-                if is_perm_denied and not admin_mode and admin_backend_ready():
+                if is_perm_denied and not admin_mode and admin_backend_ready() and self._member_can_admin(sender):
                     self._set_pending_admin(prompt, sender, protocol, request_id)
                     log.info(
                         "Admin task queued automatically (permission, request=%s, %s)",
@@ -1968,7 +2010,7 @@ class NostrAgentBridge:
                     )
                     await self.send_reply(
                         sender,
-                        admin_approval_message(t("admin.perm_2fa_prompt", task=prompt, ttl=ADMIN_PENDING_TTL_SECONDS)),
+                        self._member_approval_message(sender, t("admin.perm_2fa_prompt", task=prompt, ttl=ADMIN_PENDING_TTL_SECONDS)),
                         protocol,
                     )
                 elif is_perm_denied and not admin_mode:
@@ -1988,14 +2030,14 @@ class NostrAgentBridge:
             else:
                 if not admin_mode:
                     clean_response, admin_task = extract_need_admin(response)
-                    if admin_task and admin_backend_ready():
+                    if admin_task and admin_backend_ready() and self._member_can_admin(sender):
                         self._set_pending_admin(admin_task, sender, protocol, request_id)
                         log.info(
                             "Admin task queued automatically (NEED_ADMIN, request=%s, %s)",
                             request_id or "-",
                             log_content(admin_task),
                         )
-                        prompt_msg = admin_approval_message(t(
+                        prompt_msg = self._member_approval_message(sender, t(
                             "admin.need_2fa_prompt",
                             task=admin_task,
                             ttl=ADMIN_PENDING_TTL_SECONDS,
@@ -2005,6 +2047,8 @@ class NostrAgentBridge:
                         await self.send_reply(sender, reply_text, protocol)
                         return
                     response = clean_response
+                    if admin_task and not self._member_can_admin(sender):
+                        response += "\n🔒 This user role has no backend action rights for the current profile."
                 await self.send_reply(sender, response.rstrip() + model_footer, protocol)
 
     async def _verify_totp_only(
@@ -2074,14 +2118,27 @@ class NostrAgentBridge:
         *,
         request_id: str | None = None,
         admin_approved: bool = False,
+        member_revision: str | None = None,
+        member_profile: str | None = None,
     ) -> None:
+        def member_authorized():
+            if self._is_owner(sender):
+                return True
+            member = self._member(sender)
+            return bool(member and member["role"] != "chat" and member["enrolled"] and admin_approved
+                        and member_revision == member["revision"]
+                        and member_profile == self._member_profile(sender)
+                        and getattr(self, "plugin_triggers", {}).get(trigger) == spec)
+        if not member_authorized():
+            await self.send_reply(sender, "🔒 Plugin action is not authorized for this user.", protocol)
+            return
+        def run_authorized_plugin():
+            if not member_authorized():
+                return "", "Member authorization changed; no plugin started."
+            return run_plugin_sync(spec, trigger=trigger, args=plugin_args,
+                                   request_id=request_id, admin_approved=admin_approved)
         response, err = await asyncio.to_thread(
-            run_plugin_sync,
-            spec,
-            trigger=trigger,
-            args=plugin_args,
-            request_id=request_id,
-            admin_approved=admin_approved,
+            run_authorized_plugin,
         )
         if err:
             log.warning("Plugin '%s' failed (request=%s): %s", spec.name, request_id or "-", err)
@@ -2240,18 +2297,9 @@ class NostrAgentBridge:
             return
 
         if not self._is_owner(sender):
-            log.warning(
-                "Rejected message from an allowlisted non-owner "
-                "(sender=%s, protocol=%s, request=%s).",
-                sender.to_bech32()[:16],
-                protocol,
-                request_id or "-",
-            )
-            await self.send_reply(
-                sender,
-                "🔒 This bridge accepts commands only from the configured owner.",
-                protocol,
-            )
+            await self._handle_member_command(sender, cleaned, protocol, request_id)
+            return
+        if await self._handle_user_management(sender, cleaned, protocol, request_id):
             return
 
         cmd = cleaned.lower()
@@ -2753,7 +2801,7 @@ class NostrAgentBridge:
             sender_hex = sender.to_hex()
             if sender_hex == self.bot_hex:
                 return
-            if sender_hex not in self.allowed_pubkeys:
+            if not self._transport_allowed(sender):
                 self._log_unauthorized_sender(sender, "nip04")
                 return
             created = event.created_at().as_secs()
@@ -2783,7 +2831,7 @@ class NostrAgentBridge:
             sender_hex = sender.to_hex()
             if sender_hex == self.bot_hex:
                 return
-            if sender_hex not in self.allowed_pubkeys:
+            if not self._transport_allowed(sender):
                 self._log_unauthorized_sender(sender, "nip17")
                 return
             rumor = unwrapped.rumor()

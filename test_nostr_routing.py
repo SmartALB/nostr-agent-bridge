@@ -289,6 +289,7 @@ class OrchestrationTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         with (
+            patch.object(self.bot, "_member", return_value={"role": "chat", "revision": "test", "enrolled": False}),
             patch.object(nostr_bot, "BOT_STATE_FILE", self.state_file),
             patch.object(
                 nostr_bot,
