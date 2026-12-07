@@ -5,10 +5,14 @@
 from __future__ import annotations
 
 import json
+import copy
+import fcntl
+from contextlib import contextmanager
 import os
 import re
 import signal
 import subprocess
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -365,10 +369,9 @@ def discover_installed_plugins(plugins_dirs: Path | Sequence[Path]) -> dict[str,
 
 
 def _write_plugins_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
-    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp_path = Path(temporary)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
@@ -377,18 +380,71 @@ def _write_plugins_json(path: Path, payload: dict[str, Any]) -> None:
             os.fsync(handle.fileno())
         os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
     finally:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
 
 
 def _read_raw_plugins_json(path: Path) -> dict[str, Any]:
+    if path.is_symlink():
+        raise ValueError("Plugins configuration must not be a symlink.")
     if not path.exists():
         return {"schema_version": 1, "plugins": []}
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict) or raw.get("schema_version") != 1 or not isinstance(raw.get("plugins"), list):
         raise ValueError(f"Invalid plugins config in {path}")
     return raw
+
+
+@contextmanager
+def _plugin_config_lock(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_fd = os.open(path.with_suffix(path.suffix + ".lock"),
+                      os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+_UNSET = object()
+
+
+def configured_plugin(path: Path, name: str) -> dict[str, Any] | None:
+    matches = [entry for entry in _read_raw_plugins_json(path)["plugins"]
+               if isinstance(entry, dict) and entry.get("name") == name]
+    if len(matches) > 1:
+        raise ValueError(f"Duplicate plugin name {name}; repair the configuration locally.")
+    return copy.deepcopy(matches[0]) if matches else None
+
+
+def set_plugin_entry(name: str, entry: dict[str, Any] | None, *, config_path: Path,
+                     expected_current: Any = _UNSET) -> tuple[list[PluginSpec], dict[str, PluginSpec]]:
+    """Atomic targeted update shared by owner-chat and local configuration."""
+    with _plugin_config_lock(config_path):
+        raw = _read_raw_plugins_json(config_path)
+        current = configured_plugin(config_path, name)
+        if expected_current is not _UNSET and current != expected_current:
+            raise ValueError("Plugin changed since preview; review the new configuration before saving.")
+        if entry is None and current is None:
+            raise ValueError(f"Plugin '{name}' is not currently enabled.")
+        other = [item for item in raw["plugins"]
+                 if not (isinstance(item, dict) and item.get("name") == name)]
+        if entry is not None:
+            if entry.get("name") != name:
+                raise ValueError("Plugin name does not match the edited entry.")
+            specs, triggers, _ = _load_entries_resilient(other)
+            _parse_single_plugin(entry, len(other), seen_names={spec.name for spec in specs},
+                                 trigger_map=dict(triggers))
+            other.append(copy.deepcopy(entry))
+        raw["plugins"] = other
+        _write_plugins_json(config_path, raw)
+        specs, triggers, _ = load_plugins_config_resilient(config_path)
+        return specs, triggers
 
 
 def build_installed_plugin_entry(
@@ -454,19 +510,7 @@ def enable_installed_plugin(
         plugins_dir=plugins_dir,
         state_dir=state_dir,
     )
-    raw = _read_raw_plugins_json(config_path)
-    other_entries = [p for p in raw["plugins"] if not (isinstance(p, dict) and p.get("name") == name)]
-    existing_specs, existing_triggers, _warnings = _load_entries_resilient(other_entries)
-    _parse_single_plugin(
-        entry,
-        len(other_entries),
-        seen_names={spec.name for spec in existing_specs},
-        trigger_map=dict(existing_triggers),
-    )
-    new_payload = {"schema_version": 1, "plugins": other_entries + [entry]}
-    _write_plugins_json(config_path, new_payload)
-    specs, trigger_map, _warnings = load_plugins_config_resilient(config_path)
-    return specs, trigger_map
+    return set_plugin_entry(name, entry, config_path=config_path)
 
 
 def disable_plugin(
@@ -474,11 +518,4 @@ def disable_plugin(
     *,
     config_path: Path,
 ) -> tuple[list[PluginSpec], dict[str, PluginSpec]]:
-    raw = _read_raw_plugins_json(config_path)
-    before = len(raw["plugins"])
-    plugins_list = [p for p in raw["plugins"] if not (isinstance(p, dict) and p.get("name") == name)]
-    if len(plugins_list) == before:
-        raise ValueError(f"Plugin '{name}' is not currently enabled.")
-    _write_plugins_json(config_path, {"schema_version": 1, "plugins": plugins_list})
-    specs, trigger_map, _warnings = load_plugins_config_resilient(config_path)
-    return specs, trigger_map
+    return set_plugin_entry(name, None, config_path=config_path)

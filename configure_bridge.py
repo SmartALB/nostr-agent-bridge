@@ -13,6 +13,7 @@ import tempfile
 from init_bridge import default_xdg_dirs, parse_relays_csv, prompt_value, styled
 from totp_util import build_otpauth_uri
 from user_store import ROLES, UserStore, public_key
+from configure_extensions import ExtensionConfigurator
 
 
 def read_settings(path: Path) -> dict[str, str]:
@@ -97,9 +98,20 @@ def main(argv: list[str] | None = None) -> int:
     users.add_argument("action", choices=("list", "add", "role", "remove", "enroll", "reset-totp"))
     users.add_argument("npub", nargs="?")
     users.add_argument("role", nargs="?", choices=ROLES)
+    sub.add_parser("plugins", help="Interactive installed-plugin configuration.")
+    sub.add_parser("services", help="Interactive user-service allowlists and new services/timers.")
     args = parser.parse_args(argv)
     try:
         settings = read_settings(args.config_dir / "env")
+        if args.command in {"plugins", "services"}:
+            if not sys.stdin.isatty():
+                raise ValueError("Plugin/service menus require an interactive terminal.")
+            extensions = ExtensionConfigurator(args.config_dir, settings)
+            if args.command == "plugins":
+                extensions.plugin_menu()
+            else:
+                extensions.service_menu()
+            return 0
         # A custom registry path is not sourced into the process environment.
         registry_path = Path(settings.get("NOSTR_USERS_FILE") or (args.config_dir / "users.json")).expanduser()
         if not registry_path.is_absolute():
@@ -112,9 +124,18 @@ def main(argv: list[str] | None = None) -> int:
             print(styled("\nNOSTR AGENT BRIDGE — Configure existing installation"))
             print("Bot identity and owner TOTP remain unchanged.")
             print("1. List users\n2. Add user\n3. Change user role\n4. Remove user")
-            print("5. Enroll user's TOTP\n6. Reset user's TOTP\n7. Bot name / language / relays\n0. Exit")
+            print("5. Enroll user's TOTP\n6. Reset user's TOTP\n7. Bot name / language / relays")
+            print("8. Plugins: list / enable / configure / disable")
+            print("9. User services: allowlists / create service or timer\n0. Exit")
             choice = prompt_value("Choice", "1")
             if choice == "0":
+                return 0
+            if choice in {"8", "9"}:
+                extensions = ExtensionConfigurator(args.config_dir, settings)
+                if choice == "8":
+                    extensions.plugin_menu()
+                else:
+                    extensions.service_menu()
                 return 0
             if choice == "7":
                 changes = {

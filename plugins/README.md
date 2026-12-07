@@ -9,6 +9,9 @@ the bridge runs with zero plugins active.
 For a complete first setup with notes, a harmless demo user service, TOTP
 approval and cleanup, follow
 [First plugin and user service](../docs/plugins-and-services.md).
+The [local configuration wizard](../docs/configure-plugins-and-services.md)
+also manages installed plugins and exact service grants, and can create new
+reviewed user services/timers without manually editing JSON or unit files.
 
 ## Security model
 
@@ -107,6 +110,12 @@ manage pre-installed plugins live over Nostr with 2FA (requires
   (e.g. `plugins enable inbox-note` or
   `plugins enable service-toggle snowflake-proxy.service`)
 - `plugins disable <name>` — confirm with 6-digit TOTP code to disable live
+
+Chat re-enabling rebuilds that plugin from its manifest and replaces its
+previous settings/allowlist. The local wizard instead supports targeted service
+add/remove operations that preserve other grants and plugin settings. Local
+plugin edits are reloaded on the next received bot command; pending owner
+plugin approvals are then cancelled.
 
 Only pre-installed, manifest-backed plugins in the bridge's `plugins/`
 directory can be enabled this way — the bridge never lets a remote chat create

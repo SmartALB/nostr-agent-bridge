@@ -12,7 +12,10 @@ After updating/installing the code, open the local wizard as the same OS user:
 ```
 
 It can list/add/remove users, change roles, enroll/reset a user's own TOTP, and
-edit the bot name, reply language and relays. User changes are read live. Name,
+edit the bot name, reply language and relays. Menu **8** manages installed
+plugins; menu **9** manages service allowlists and creates reviewed new user
+services or periodic timers. See [the plugin/service wizard guide](configure-plugins-and-services.md).
+User changes are read live. Name,
 language and relay changes require restarting the service; the wizard prints
 the command rather than restarting it for you.
 

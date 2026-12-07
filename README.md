@@ -248,6 +248,10 @@ For later changes, use the key-preserving configuration wizard instead:
 It manages additional user keys/roles/TOTP and basic bot settings without
 replacing the bot identity or owner secret. See
 [the reconfiguration guide](docs/reconfigure-and-users.md).
+It also provides plugin configuration and service allowlists, and can create
+new reviewed user services or periodic timers with separate confirmations for
+bot control, autostart and immediate start. See
+[the plugin/service wizard guide](docs/configure-plugins-and-services.md).
 
 The installer does not overwrite an existing environment file. It installs:
 

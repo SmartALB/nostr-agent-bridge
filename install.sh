@@ -36,7 +36,7 @@ unit_dir="$config_home/systemd/user"
 install -d -m 0755 "$install_dir" "$install_dir/examples" "$install_dir/i18n" "$install_dir/plugins" "$unit_dir"
 install -d -m 0700 "$config_dir" "$config_dir/plugins" "$state_dir"
 
-for file in nostr_bot.py i18n_util.py plugin_runner.py totp_util.py user_store.py member_access.py model_routing.json requirements.txt LICENSE; do
+for file in nostr_bot.py i18n_util.py plugin_runner.py totp_util.py user_store.py member_access.py configure_extensions.py service_config.py model_routing.json requirements.txt LICENSE; do
   install -m 0644 "$src/$file" "$install_dir/$file"
 done
 for file in "$src"/i18n/*.json; do

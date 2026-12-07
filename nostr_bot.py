@@ -1349,6 +1349,7 @@ class NostrAgentBridge(MembershipMixin):
         self.plugins, self.plugin_triggers, self.plugin_load_warnings = load_plugins_config_resilient(
             PLUGINS_CONFIG_FILE
         )
+        self._plugin_config_signature = self._current_plugin_config_signature()
         for warning_msg in self.plugin_load_warnings:
             log.warning("Skipped invalid plugin entry on startup: %s", warning_msg)
         self._stop_event = asyncio.Event()
@@ -1383,6 +1384,28 @@ class NostrAgentBridge(MembershipMixin):
 
     def _is_owner(self, sender: ns.PublicKey) -> bool:
         return sender.to_hex() == self.owner_pubkey
+
+    def _current_plugin_config_signature(self):
+        try:
+            info = PLUGINS_CONFIG_FILE.stat()
+            return info.st_ino, info.st_mtime_ns, info.st_size
+        except OSError:
+            return None
+
+    def _refresh_plugins(self) -> None:
+        signature = self._current_plugin_config_signature()
+        if not hasattr(self, "_plugin_config_signature"):
+            # Compatibility for embedded/test instances without normal init.
+            self._plugin_config_signature = signature
+            return
+        if signature == self._plugin_config_signature:
+            return
+        self.plugins, self.plugin_triggers, self.plugin_load_warnings = load_plugins_config_resilient(
+            PLUGINS_CONFIG_FILE)
+        self._plugin_config_signature = signature
+        getattr(self, "_pending_plugin", {}).clear()
+        getattr(self, "_pending_plugin_mgmt", {}).clear()
+        log.info("Reloaded plugin configuration; pending owner plugin approvals cancelled.")
 
     def request_stop(self) -> None:
         self._stop_event.set()
@@ -2288,6 +2311,7 @@ class NostrAgentBridge(MembershipMixin):
         request_id: str | None = None,
     ) -> None:
         cleaned = raw_text.strip()
+        self._refresh_plugins()
         if is_keychat_control_message(cleaned):
             log.info(
                 "Ignored Keychat control message from %s (%s).",

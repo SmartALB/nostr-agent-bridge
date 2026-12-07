@@ -7,6 +7,11 @@ Commands marked **Terminal** run locally as the same unprivileged user as the
 bridge; commands marked **Nostr chat** are messages to your bot. No sudo is needed.
 Paths below assume default XDG locations.
 
+Prefer a guided local menu? The
+[plugin and service configuration wizard](configure-plugins-and-services.md)
+can configure the bundled plugins, add/remove service grants without replacing
+the entire allowlist, and create new services/timers after review.
+
 ## Get help safely
 
 If plugins, JSON or systemd are unfamiliar, consider asking an AI assistant to
