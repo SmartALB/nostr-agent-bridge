@@ -29,11 +29,12 @@ reviewed user services/timers without manually editing JSON or unit files.
   read-only subcommands (like `status` or `list`) fast for the owner while enforcing
   6-digit TOTP approval, replay protection, and persistent lockout for mutating
   subcommands.
-- Registered operator/general members require their own TOTP for **every**
-  plugin call, even when the owner can invoke it without a code. Chat members
-  cannot invoke plugins. Plugin enable/disable management remains owner-only.
-  Plugins and their data are shared resources; see
-  [member roles](../docs/reconfigure-and-users.md).
+- All registered members (`chat`, `operator`, `general`) can invoke enabled
+  plugins directly whenever the plugin/subcommand does **not** require TOTP.
+  TOTP-gated plugins and `totp_subcommands` still require an enrolled
+  `operator`/`general` role plus the member's own 6-digit TOTP. Plugin
+  enable/disable management remains owner-only. Plugins and their data are
+  shared resources; see [member roles](../docs/reconfigure-and-users.md).
 - **Strict timeout:** plugins are terminated as a full process group if they
   exceed `timeout_seconds` (`1..120`, default `15`).
 

@@ -27,9 +27,9 @@ The helper does not change the owner or regenerate their secrets.
 
 | Member role | Restricted chat | Enabled plugins | Agent tasks after own TOTP |
 | --- | --- | --- | --- |
-| `chat` | Yes | No | No |
-| `operator` | Yes | Yes, always gated by own TOTP | Scoped backend only |
-| `general` | Yes | Yes, always gated by own TOTP | Up to the globally configured level, including level 3 if enabled |
+| `chat` | Yes | Non-TOTP commands only | No |
+| `operator` | Yes | Non-TOTP directly; TOTP commands after own TOTP | Scoped backend only |
+| `general` | Yes | Non-TOTP directly; TOTP commands after own TOTP | Up to the globally configured level, including level 3 if enabled |
 
 No member gains more backend capabilities than the deployment has configured.
 Chat remains the selected restricted backend: Claude is tool-free, agy uses
@@ -41,11 +41,18 @@ mode with `model <mode>`. Chat sessions/model settings are keyed by sender.
 Adding a key only to legacy `NOSTR_ALLOWED_PUBKEYS` still gives **no command
 rights**; explicitly register members in the user registry.
 
-**Shared resources:** operator/general members can invoke all enabled plugins,
-including plugins with shared files or state. Plugins do not become per-user
-sandboxes. Even a plugin that is TOTP-free for the owner always requires a
-member's TOTP. Do not assign an action role to someone who must not access the
-enabled plugins' data.
+**Shared resources:** all registered members can invoke enabled plugins whose
+command does not require TOTP, including plugins with shared files or state.
+Plugins do not become per-user sandboxes. TOTP-gated plugins and
+`totp_subcommands` still require an enrolled `operator`/`general` role and that
+member's own TOTP. Do not register someone who must not access the enabled
+plugins' data.
+
+**Automatic welcome DM:** when `NOSTR_AUTO_HELLO_ON_FIRST_START` is enabled
+(the default), newly added members automatically receive a one-time initial
+NIP-17 welcome DM — immediately when added via owner chat (`users add`), or on
+the next bridge startup when added locally. Delivery is tracked per
+`bot:member` pair in `state.json` so restarts do not spam.
 
 **General users are highly trusted:** an unsandboxed level-3 task runs as the
 bridge's OS account and can read other users' data, credentials, the user
