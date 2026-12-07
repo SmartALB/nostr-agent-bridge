@@ -351,6 +351,29 @@ class MembershipTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("NOSTR_GENERAL_AGENT_ENABLED", run.call_args.kwargs["env"])
             self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", run.call_args.kwargs["env"])
 
+    async def test_adding_member_via_chat_sends_initial_welcome_dm(self):
+        new_user = ns.Keys.generate().public_key()
+        with patch.object(bot_module, "AUTO_HELLO_ON_FIRST_START", True), \
+                patch.object(self.bot, "maybe_send_initial_hello", new=AsyncMock(return_value=True)) as hello, \
+                patch.object(self.bot, "_verify_totp_only", new=AsyncMock(return_value=(True, 100))):
+            await self.bot.handle_command(
+                self.owner, f"users add {new_user.to_bech32()} operator", "nip17", "add-1"
+            )
+            await self.bot.handle_command(self.owner, "123456", "nip17", "add-2")
+            hello.assert_awaited_once_with(new_user.to_hex())
+
+    async def test_startup_greets_each_member_once_without_spam(self):
+        from types import SimpleNamespace
+        with patch.object(self.bot, "_deliver_hello_dm", new=AsyncMock(side_effect=lambda message=None, *, target_hex=None: (self.bot.mark_initial_hello_sent(target_hex), True)[1])) as deliver:
+            fake_relay = SimpleNamespace(status=lambda: "CONNECTED")
+            self.bot.client.relays = AsyncMock(return_value={"wss://relay.example": fake_relay})
+            first = await self.bot.maybe_send_initial_hello_to_members()
+            second = await self.bot.maybe_send_initial_hello_to_members()
+            self.assertEqual(first, 2)
+            self.assertEqual(second, 0)
+            greeted = {call.kwargs["target_hex"] for call in deliver.await_args_list}
+            self.assertEqual(greeted, {self.member.to_hex(), self.chat.to_hex()})
+
 
 if __name__ == "__main__":
     unittest.main()

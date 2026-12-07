@@ -1568,52 +1568,56 @@ class NostrAgentBridge(MembershipMixin):
         except Exception as exc:
             log.warning("Could not fully publish profile and relay lists: %s", exc)
 
-    def _initial_hello_pair_key(self) -> str:
-        return f"{self.bot_hex}:{self.owner_pubkey}"
+    def _initial_hello_pair_key(self, target_hex: str | None = None) -> str:
+        return f"{self.bot_hex}:{target_hex or self.owner_pubkey}"
 
-    def has_sent_initial_hello(self) -> bool:
+    def has_sent_initial_hello(self, target_hex: str | None = None) -> bool:
         state = load_bot_state()
         sent = state.get("initial_hello_sent")
         if not isinstance(sent, dict):
             return False
-        return bool(sent.get(self._initial_hello_pair_key()))
+        return bool(sent.get(self._initial_hello_pair_key(target_hex)))
 
-    def mark_initial_hello_sent(self) -> None:
+    def mark_initial_hello_sent(self, target_hex: str | None = None) -> None:
         state = load_bot_state()
         sent = state.get("initial_hello_sent")
         updated = dict(sent) if isinstance(sent, dict) else {}
-        updated[self._initial_hello_pair_key()] = int(time.time())
+        updated[self._initial_hello_pair_key(target_hex)] = int(time.time())
         save_bot_state({"initial_hello_sent": updated})
 
-    async def _deliver_hello_dm(self, message: str | None = None) -> bool:
+    async def _deliver_hello_dm(
+        self, message: str | None = None, *, target_hex: str | None = None
+    ) -> bool:
         """Send one NIP-17 hello DM over the already-connected client."""
-        owner = ns.PublicKey.parse(self.owner_pubkey)
+        recipient_hex = target_hex or self.owner_pubkey
+        recipient = ns.PublicKey.parse(recipient_hex)
         text = (message or "").strip() or t("hello.default", bot_name=self.bot_name)
         ok_timeout = timedelta(seconds=8)
         rumor = (
             ns.EventBuilder(ns.Kind(14), text)
-            .tags([ns.Tag.public_key(owner)])
+            .tags([ns.Tag.public_key(recipient)])
             .finalize_unsigned(self.bot_pk)
         )
-        gw = ns.nip59_make_gift_wrap(self.keys, owner, rumor)
+        gw = ns.nip59_make_gift_wrap(self.keys, recipient, rumor)
         out = await asyncio.wait_for(
             self.client.send_event(gw, ok_timeout=ok_timeout), timeout=12
         )
         ok_relays = [str(u) for u in out.success]
         if ok_relays:
-            self.mark_initial_hello_sent()
+            self.mark_initial_hello_sent(recipient_hex)
             log.info(
                 "Sent initial NIP-17 hello DM (ok=%s) to %s…",
                 ok_relays,
-                owner.to_bech32()[:16],
+                recipient.to_bech32()[:16],
             )
             return True
         log.error("Failed to deliver initial NIP-17 hello DM to any relay.")
         return False
 
-    async def maybe_send_initial_hello(self) -> bool:
-        """Send one initial NIP-17 hello DM on first live start for this bot/owner pair."""
-        if self.has_sent_initial_hello():
+    async def maybe_send_initial_hello(self, target_hex: str | None = None) -> bool:
+        """Send one initial NIP-17 hello DM on first live start for this bot/recipient pair."""
+        recipient_hex = target_hex or self.owner_pubkey
+        if self.has_sent_initial_hello(recipient_hex):
             return False
         try:
             relays_map = await self.client.relays()
@@ -1623,16 +1627,33 @@ class NostrAgentBridge(MembershipMixin):
             if connected < 1:
                 log.warning("Skipping initial NIP-17 hello DM: no relay is currently connected.")
                 return False
-            return await self._deliver_hello_dm()
+            return await self._deliver_hello_dm(target_hex=recipient_hex)
         except Exception as exc:
             log.warning("Could not send initial NIP-17 hello DM: %s", exc)
             return False
+
+    async def maybe_send_initial_hello_to_members(self) -> int:
+        """Send one-time NIP-17 hello DMs to any configured members not yet greeted."""
+        sent_count = 0
+        try:
+            members = self._user_store().list_public()
+        except (ValueError, OSError):
+            return 0
+        for member in members:
+            try:
+                member_hex = ns.PublicKey.parse(member["npub"]).to_hex()
+            except Exception:
+                continue
+            if await self.maybe_send_initial_hello(member_hex):
+                sent_count += 1
+        return sent_count
 
     async def _post_subscribe_startup(self) -> None:
         if PUBLISH_NOSTR_PROFILE or PUBLISH_DM_RELAYS:
             await self.publish_profile_and_relays()
         if AUTO_HELLO_ON_FIRST_START:
             await self.maybe_send_initial_hello()
+            await self.maybe_send_initial_hello_to_members()
 
     async def send_hello_to_owner(self, message: str | None = None) -> bool:
         """Connect to relays, publish configured relay metadata, and send one NIP-17 hello DM."""

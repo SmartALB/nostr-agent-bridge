@@ -261,6 +261,15 @@ class MembershipMixin:
                 r.log.info("User membership %s committed (target=%s, role=%s, request=%s)",
                            pending["action"], pending["key"][:12], pending["role"] or "-",
                            pending["request_id"] or "-")
+                if (
+                    pending["action"] == "add"
+                    and getattr(r, "AUTO_HELLO_ON_FIRST_START", True)
+                    and hasattr(self, "maybe_send_initial_hello")
+                ):
+                    try:
+                        await self.maybe_send_initial_hello(pending["key"])
+                    except Exception as exc:
+                        r.log.warning("Could not send initial welcome DM to new member: %s", exc)
                 await self.send_reply(sender, "✅ User change saved; effective immediately. "
                                       "Action users need their own TOTP enrollment via the local "
                                       "configure_bridge.py wizard. No secrets are sent in chat.", protocol)
