@@ -2170,10 +2170,17 @@ class NostrAgentBridge(MembershipMixin):
             if self._is_owner(sender):
                 return True
             member = self._member(sender)
-            return bool(member and member["role"] != "chat" and member["enrolled"] and admin_approved
-                        and member_revision == member["revision"]
-                        and member_profile == self._member_profile(sender)
-                        and getattr(self, "plugin_triggers", {}).get(trigger) == spec)
+            if not member or getattr(self, "plugin_triggers", {}).get(trigger) != spec:
+                return False
+            if plugin_requires_totp(spec, plugin_args):
+                return bool(
+                    member["role"] != "chat"
+                    and member["enrolled"]
+                    and admin_approved
+                    and member_revision == member["revision"]
+                    and member_profile == self._member_profile(sender)
+                )
+            return True
         if not member_authorized():
             await self.send_reply(sender, "🔒 Plugin action is not authorized for this user.", protocol)
             return

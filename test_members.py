@@ -296,23 +296,37 @@ class MembershipTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(scoped.call_args.kwargs["scoped"])
                 general.assert_not_called()
 
-    async def test_operator_plugins_always_require_own_totp_and_never_manage_plugins(self):
-        spec = PluginSpec(name="test-note", triggers=("note",), command=("/test/note",))
+    async def test_member_plugins_follow_plugin_totp_policy_and_never_manage_plugins(self):
+        spec = PluginSpec(
+            name="test-miner",
+            triggers=("miner",),
+            command=("/test/miner",),
+            requires_totp=False,
+            totp_subcommands=("restart",),
+        )
         self.bot.plugins = [spec]
-        self.bot.plugin_triggers = {"note": spec}
-        with patch.object(bot_module, "run_plugin_sync", return_value=("saved", None)) as run:
-            await self.bot.handle_command(self.chat, "note denied", "nip17", "chat-note")
-            run.assert_not_called()
-            await self.bot.handle_command(self.member, "note hello", "nip17", "note-task")
-            run.assert_not_called()
-            await self.bot.handle_command(self.member, self.code(), "nip17", "note-code")
-            run.assert_called_once()
+        self.bot.plugin_triggers = {"miner": spec}
+        with patch.object(bot_module, "run_plugin_sync", return_value=("ok", None)) as run:
+            # Non-TOTP subcommand works directly for any listed member (including chat).
+            await self.bot.handle_command(self.chat, "miner status", "nip17", "chat-status")
+            self.assertEqual(run.call_count, 1)
+            self.assertFalse(run.call_args.kwargs["admin_approved"])
+
+            # TOTP-protected subcommand is denied for chat and requires own TOTP for operator/general.
+            await self.bot.handle_command(self.chat, "miner restart", "nip17", "chat-restart")
+            self.assertEqual(run.call_count, 1)
+            await self.bot.handle_command(self.member, "miner restart", "nip17", "member-restart")
+            self.assertEqual(run.call_count, 1)
+            await self.bot.handle_command(self.member, self.code(), "nip17", "member-code")
+            self.assertEqual(run.call_count, 2)
             self.assertTrue(run.call_args.kwargs["admin_approved"])
+
+            # Plugin management remains strictly owner-only.
             await self.bot.handle_command(self.member, "plugins enable inbox-note", "nip17", "mgmt")
             self.assertFalse(self.bot._pending_plugin_mgmt)
 
     async def test_disabled_plugin_cannot_run_from_pending(self):
-        spec = PluginSpec(name="test", triggers=("test",), command=("/test/plugin",))
+        spec = PluginSpec(name="test", triggers=("test",), command=("/test/plugin",), requires_totp=True)
         self.bot.plugin_triggers = {"test": spec}
         await self.bot.handle_command(self.member, "test run", "nip17", "plugin-task")
         self.bot.plugin_triggers = {}

@@ -175,22 +175,36 @@ class MembershipMixin:
             await self.send_reply(sender, "No matching pending task. Codes are never forwarded to the agent.", protocol)
             return
         if first in {"users", "/users", "user", "/user", "plugins", "/plugins", "plugin", "/plugin"}:
-            if first.lstrip("/") in {"plugins", "plugin"} and len(parts) == 1 and entry["role"] != "chat":
+            if first.lstrip("/") in {"plugins", "plugin"} and len(parts) == 1:
                 names = [spec.name for spec in getattr(self, "plugins", [])]
-                await self.send_reply(sender, "Enabled plugins (TOTP required): " + ", ".join(names), protocol)
+                await self.send_reply(
+                    sender,
+                    "Enabled plugins: " + (", ".join(names) if names else "(none)"),
+                    protocol,
+                )
             else:
                 await self.send_reply(sender, "🔒 User and plugin management are owner-only.", protocol)
             return
         spec = getattr(self, "plugin_triggers", {}).get(first)
         if spec is not None:
-            if entry["role"] == "chat" or not entry["enrolled"]:
-                await self.send_reply(sender, "🔒 An enrolled operator/general role is required for plugins.", protocol)
-                return
             arguments = cleaned.split(None, 1)[1] if len(parts) > 1 else ""
-            self._queue_member_task(sender, arguments, protocol, request_id,
-                                    kind="plugin", plugin=spec, trigger=first)
-            await self.send_reply(sender, f"🔐 Plugin task: {first} {arguments}\n"
-                                  "Send a fresh code from YOUR authenticator, or cancel.", protocol)
+            if r.plugin_requires_totp(spec, arguments):
+                if entry["role"] == "chat" or not entry["enrolled"]:
+                    await self.send_reply(
+                        sender,
+                        "🔒 An enrolled operator/general role is required for this TOTP-protected plugin action.",
+                        protocol,
+                    )
+                    return
+                self._queue_member_task(sender, arguments, protocol, request_id,
+                                        kind="plugin", plugin=spec, trigger=first)
+                await self.send_reply(sender, f"🔐 Plugin task: {first} {arguments}\n"
+                                      "Send a fresh code from YOUR authenticator, or cancel.", protocol)
+                return
+            await self._run_plugin_and_reply(
+                sender, spec, first, arguments, protocol,
+                request_id=request_id, admin_approved=False,
+            )
             return
         if first in {"!admin", "/admin", "!sudo", "/sudo", "admin", "sudo"}:
             if not self._member_can_admin(sender):
