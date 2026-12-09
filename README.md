@@ -272,6 +272,49 @@ while placeholder IDs remain. Set an ID to JSON `null` when the backend should
 choose its own default model. The installer generates the user unit from the
 effective XDG paths.
 
+## Chat commands
+
+Most built-in commands accept an optional leading `/` (for example `/help`,
+`/model`, `/plugins`, `/new`). Anything that does not match a built-in command
+or an enabled plugin trigger is sent directly to the configured agent backend.
+
+### General & session
+
+| Command | Who | Description |
+| --- | --- | --- |
+| `help` / `hilfe` / `?` | Owner & members | Show available commands (and role info for members) |
+| `new` / `reset` | Owner & members | Start a new agent session (clears conversation context) |
+| `model` / `modell` | Owner & members | Show current model mode and presets |
+| `model <mode>` | Owner & members | Switch model mode (`auto`, `fast`, `low`, `medium`, `high`, `fallback_a`, `fallback_b`, `default`, or a model ID) |
+| `route <request>` | Owner | Preview model routing and fallback chain without calling a model |
+| `#<preset> <prompt>` | Owner & members | One-off inline model override for a single message (e.g. `#high …`) |
+| `ai <prompt>` / `ask <prompt>` | Owner | Optional explicit prefix to forward a prompt to the agent backend |
+| `cancel` / `abbruch` / `stop` | Owner & members | Cancel a pending 2FA confirmation |
+
+### Plugins
+
+| Command | Who | Description |
+| --- | --- | --- |
+| `plugins` | Owner & members | List enabled plugins and triggers |
+| `plugins commands [all\|<name>]` / `plugins befehle [alle\|<name>]` | Owner & members | List commands of enabled plugins, all installed catalog plugins (`all`/`alle`), or a single plugin |
+| `plugins available` | Owner | List installed plugins from the catalog |
+| `plugins enable <name> [arg]` | Owner (2FA) | Enable a catalog plugin live |
+| `plugins disable <name>` | Owner (2FA) | Disable an enabled plugin live |
+| `plugins help` | Owner | Show plugin command help |
+| `<trigger> [args]` | Owner & members | Run an enabled plugin directly (TOTP-gated actions require 2FA) |
+
+### Admin & user management
+
+| Command | Who | Description |
+| --- | --- | --- |
+| `!admin <task>` | Owner & enrolled `operator`/`general` | Request one-time TOTP-protected admin execution |
+| `enroll <6-digit-code>` | Members | Activate a member's own TOTP authenticator |
+| `users` / `users list` | Owner | List registered members, roles, and TOTP status |
+| `users add <npub> <chat\|operator\|general>` | Owner (2FA) | Register a new member |
+| `users role <npub> <chat\|operator\|general>` | Owner (2FA) | Change a member's role |
+| `users remove <npub>` | Owner (2FA) | Remove a member |
+| `users reset-totp <npub>` | Owner (2FA) | Rotate a member's TOTP secret |
+
 ## Generic command backend
 
 Set:
