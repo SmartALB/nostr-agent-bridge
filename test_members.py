@@ -170,6 +170,7 @@ class MembershipTests(unittest.IsolatedAsyncioTestCase):
             patch.object(bot_module, "BOT_STATE_FILE", self.root / "state.json"),
             patch.object(bot_module, "IDEMPOTENCY_DB_FILE", self.root / "idempotency.sqlite3"),
             patch.object(bot_module, "PLUGINS_CONFIG_FILE", self.root / "plugins.json"),
+            patch.object(bot_module, "USER_PLUGINS_DIR", self.root / "user-plugins"),
             patch.object(bot_module, "ADMIN_ENABLED", True),
             patch.object(bot_module, "GENERAL_AGENT_ENABLED", True),
             patch.object(bot_module, "AGENT_BACKEND", "command"),
