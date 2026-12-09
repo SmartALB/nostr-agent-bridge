@@ -423,8 +423,8 @@ help safely — without sharing secrets or granting unnecessary permissions.
 
 ## Upgrades & backwards compatibility
 
-Core updates (`git pull && ./install.sh`) are designed not to break
-operator-owned plugins, wrappers, or configurations:
+Core updates (`./update.sh`, or manually `git pull --ff-only && ./install.sh`)
+are designed not to break operator-owned plugins, wrappers, or configurations:
 
 - **Strict directory separation:** `./install.sh` updates only
   `~/.local/share/nostr-agent-bridge/` and never overwrites
