@@ -103,7 +103,20 @@ Copy into `~/.config/nostr-agent-bridge/plugins.json` (`chmod 600`) and replace
 ```
 
 Send `plugins` in your Nostr chat to list active plugins and their triggers, or
-manage pre-installed plugins live over Nostr with 2FA (requires
+list all plugin commands (available to both owner and registered members):
+
+- `plugins commands` / `plugins befehle` — list commands of all enabled plugins
+- `plugins commands all` / `plugins befehle alle` — list commands of all enabled
+  and installed catalog plugins
+- `plugins commands <name>` — list commands of one specific plugin
+
+Commands are read from an optional `"commands"` array in `plugins.json` or
+`plugin.json` (each entry has `"usage"`, optional `"description"`, and optional
+`"requires_totp"`, with `{trigger}` replaced by the plugin's primary trigger).
+For enabled plugins without declarative `"commands"`, the bridge falls back to
+calling `<trigger> help` (unless the plugin requires TOTP for `help`).
+
+Manage pre-installed plugins live over Nostr with 2FA (owner-only, requires
 `NOSTR_ADMIN_TOTP_SECRET` in `env`):
 
 - `plugins available` — list pre-installed plugins from the catalog

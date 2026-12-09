@@ -580,5 +580,161 @@ class CompatibilityContractTests(unittest.TestCase):
             )
 
 
+class PluginCommandsListingTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.root = Path(self.tmpdir.name)
+        self.bot_keys = ns.Keys.generate()
+        self.owner_keys = ns.Keys.generate()
+        self.inbox_file = self.root / "inbox.md"
+        self.user_plugins_dir = self.root / "user-plugins"
+        self.user_plugins_dir.mkdir(parents=True, exist_ok=True)
+
+        self.live_help_bin = self.root / "live_help_plugin.py"
+        self.live_help_bin.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "req = json.loads(sys.stdin.read())\n"
+            "if req.get('args') == 'help':\n"
+            "    print(json.dumps({'response': f\"{req['trigger']} ping — live ping\\n{req['trigger']} pong — live pong\"}))\n"
+            "else:\n"
+            "    print(json.dumps({'response': 'ok'}))\n",
+            encoding="utf-8",
+        )
+        self.live_help_bin.chmod(0o755)
+
+        self.totp_only_bin = self.root / "totp_only_plugin.py"
+        self.totp_only_bin.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "raise SystemExit('must not be executed during listing')\n",
+            encoding="utf-8",
+        )
+        self.totp_only_bin.chmod(0o755)
+
+        self.plugins_cfg = self.root / "plugins.json"
+        self.plugins_cfg.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "plugins": [
+                        {
+                            "name": "inbox-note",
+                            "triggers": ["note", "/note"],
+                            "command": [str(INBOX_PLUGIN), "--file", str(self.inbox_file)],
+                            "requires_totp": False,
+                            "timeout_seconds": 10,
+                        },
+                        {
+                            "name": "live-custom",
+                            "triggers": ["live"],
+                            "command": [str(self.live_help_bin)],
+                            "requires_totp": False,
+                            "timeout_seconds": 10,
+                        },
+                        {
+                            "name": "totp-custom",
+                            "triggers": ["secretcmd"],
+                            "command": [str(self.totp_only_bin)],
+                            "requires_totp": True,
+                            "timeout_seconds": 10,
+                        },
+                        {
+                            "name": "inline-meta",
+                            "triggers": ["meta"],
+                            "command": [str(self.totp_only_bin)],
+                            "requires_totp": False,
+                            "totp_subcommands": ["wipe"],
+                            "timeout_seconds": 10,
+                            "commands": [
+                                {"usage": "{trigger} show", "description": "Show info"},
+                                {"usage": "{trigger} wipe", "description": "Wipe data"},
+                            ],
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def _make_bot(self) -> nostr_bot.NostrAgentBridge:
+        owner_hex = self.owner_keys.public_key().to_hex()
+        bot = nostr_bot.NostrAgentBridge(
+            self.bot_keys,
+            [owner_hex],
+            ["wss://relay.example"],
+            "TestBot",
+            owner_hex,
+        )
+        bot.send_reply = AsyncMock()
+        return bot
+
+    def test_parse_plugin_commands_validation(self) -> None:
+        parsed = plugin_runner.parse_plugin_commands(
+            [
+                {"usage": "{trigger} status", "description": "Check status"},
+                {"usage": "{trigger} reset", "requires_totp": True},
+            ],
+            "demo",
+        )
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0].usage, "{trigger} status")
+        self.assertTrue(parsed[1].requires_totp)
+
+        with self.assertRaises(ValueError):
+            plugin_runner.parse_plugin_commands("not-a-list", "demo")
+        with self.assertRaises(ValueError):
+            plugin_runner.parse_plugin_commands([{"usage": ""}], "demo")
+        with self.assertRaises(ValueError):
+            plugin_runner.parse_plugin_commands([{"usage": "ok", "requires_totp": "yes"}], "demo")
+
+    async def test_plugins_commands_hybrid_active_all_and_single(self) -> None:
+        with (
+            patch.object(nostr_bot, "PLUGINS_CONFIG_FILE", self.plugins_cfg),
+            patch.object(nostr_bot, "USER_PLUGINS_DIR", self.user_plugins_dir),
+            patch.object(nostr_bot, "PLUGINS_INSTALL_DIR", ROOT / "plugins"),
+            patch.dict(os.environ, {"NOSTR_LANGUAGE": "de"}, clear=False),
+        ):
+            bot = self._make_bot()
+            sender = self.owner_keys.public_key()
+
+            # 1) Default: active plugins (manifest + plugins.json + live help + safe 2FA fallback)
+            await bot.handle_command(sender, "plugins befehle", "nip17", "cmd-active")
+            reply = bot.send_reply.call_args_list[-1].args[1]
+            self.assertIn("inbox-note", reply)
+            self.assertIn("`note <text>`", reply)
+            self.assertIn("`note list`", reply)
+            self.assertIn("live-custom", reply)
+            self.assertIn("live ping — live ping", reply)
+            self.assertIn("totp-custom", reply)
+            self.assertIn("2FA", reply)
+            self.assertIn("inline-meta", reply)
+            self.assertIn("`meta show` — Show info", reply)
+            self.assertIn("`meta wipe` — Wipe data (2FA)", reply)
+            # Disabled catalog plugin should not appear in default active listing
+            self.assertNotIn("bitaxe", reply)
+
+            # 2) All: includes active + available catalog plugins with state tags
+            await bot.handle_command(sender, "plugins befehle alle", "nip17", "cmd-all")
+            reply_all = bot.send_reply.call_args_list[-1].args[1]
+            self.assertIn("inbox-note [aktiv]", reply_all)
+            self.assertIn("bitaxe [verfügbar]", reply_all)
+            self.assertIn("`bitaxe restart`", reply_all)
+            self.assertIn("service-toggle [verfügbar]", reply_all)
+            self.assertIn("`svc start <service>`", reply_all)
+
+            # 3) Single plugin lookup (both catalog-only and unknown)
+            await bot.handle_command(sender, "plugins commands bitaxe", "nip17", "cmd-one")
+            reply_one = bot.send_reply.call_args_list[-1].args[1]
+            self.assertIn("bitaxe [verfügbar]", reply_one)
+            self.assertIn("`bitaxe [status]`", reply_one)
+            self.assertNotIn("inbox-note", reply_one)
+
+            await bot.handle_command(sender, "plugins commands nonexistent", "nip17", "cmd-missing")
+            reply_missing = bot.send_reply.call_args_list[-1].args[1]
+            self.assertIn("nonexistent", reply_missing)
+
+
 if __name__ == "__main__":
     unittest.main()

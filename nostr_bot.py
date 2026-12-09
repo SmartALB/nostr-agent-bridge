@@ -77,11 +77,19 @@ from plugin_runner import (
     disable_plugin,
     discover_installed_plugins,
     enable_installed_plugin,
+    format_plugin_command_line,
     load_plugins_config,
     load_plugins_config_resilient,
     plugin_requires_totp,
+    resolve_plugin_command_specs,
     run_plugin_sync,
 )
+
+PLUGIN_COMMANDS_SUBCOMMANDS = frozenset(
+    {"commands", "command", "cmds", "cmd", "befehle", "befehl"}
+)
+PLUGIN_HELP_MAX_LINES = 15
+PLUGIN_HELP_MAX_CHARS = 1000
 from totp_util import verify_totp
 
 logging.basicConfig(
@@ -2153,6 +2161,137 @@ class NostrAgentBridge(MembershipMixin):
         self._consume_totp_step(sender.to_hex(), matched_step)
         return True, matched_step
 
+    async def _format_single_plugin_commands(
+        self,
+        *,
+        spec: PluginSpec | None,
+        manifest: dict[str, Any] | None,
+        show_state: bool,
+    ) -> list[str]:
+        name = spec.name if spec is not None else str((manifest or {}).get("name") or "")
+        if spec is not None:
+            triggers = list(spec.triggers)
+        else:
+            raw_triggers = (manifest or {}).get("triggers") or []
+            triggers = [str(item).strip() for item in raw_triggers if str(item).strip()]
+        primary_trigger = triggers[0] if triggers else name
+        triggers_str = ", ".join(triggers)
+        state_part = ""
+        if show_state:
+            state_label = (
+                t("plugins.state_enabled")
+                if spec is not None
+                else t("plugins.state_available")
+            )
+            state_part = f" [{state_label}]"
+        header = f"• {name}{state_part}" + (f" ({triggers_str})" if triggers_str else "")
+        lines = [header]
+
+        cmd_specs = resolve_plugin_command_specs(spec, manifest)
+        if cmd_specs:
+            force_totp = (
+                spec.requires_totp
+                if spec is not None
+                else bool((manifest or {}).get("requires_totp", False))
+            )
+            totp_subs = (
+                spec.totp_subcommands
+                if spec is not None
+                else tuple(str(x) for x in ((manifest or {}).get("totp_subcommands") or ()))
+            )
+            for cmd in cmd_specs:
+                lines.append(
+                    format_plugin_command_line(
+                        cmd,
+                        primary_trigger=primary_trigger,
+                        force_totp=force_totp,
+                        totp_subcommands=totp_subs,
+                    )
+                )
+            return lines
+
+        if spec is not None:
+            if plugin_requires_totp(spec, "help"):
+                lines.append(f"  {t('plugins.commands_fallback_totp', trigger=primary_trigger)}")
+                return lines
+            response, err = await asyncio.to_thread(
+                run_plugin_sync,
+                spec,
+                trigger=primary_trigger,
+                args="help",
+                request_id=None,
+                admin_approved=False,
+            )
+            if not err and response.strip():
+                clipped = response.strip()[:PLUGIN_HELP_MAX_CHARS]
+                help_lines = [line.strip() for line in clipped.splitlines() if line.strip()]
+                for help_line in help_lines[:PLUGIN_HELP_MAX_LINES]:
+                    lines.append(f"  {help_line}")
+                if len(help_lines) > PLUGIN_HELP_MAX_LINES:
+                    lines.append("  …")
+                return lines
+            lines.append(f"  {t('plugins.commands_fallback_help', trigger=primary_trigger)}")
+            return lines
+
+        desc = str((manifest or {}).get("description") or "").strip()
+        if desc:
+            lines.append(f"  {desc}")
+        lines.append(f"  {t('plugins.commands_fallback_catalog')}")
+        return lines
+
+    async def _format_plugin_commands_reply(self, target: str = "") -> str:
+        """Build a formatted list of plugin commands (active, all catalog, or single plugin)."""
+        normalized_target = target.strip().casefold()
+        active_plugins = list(getattr(self, "plugins", []))
+        active_by_name = {spec.name: spec for spec in active_plugins}
+        catalog = discover_installed_plugins([USER_PLUGINS_DIR, PLUGINS_INSTALL_DIR])
+
+        if not normalized_target:
+            if not active_plugins:
+                return t("plugins.commands_none_enabled")
+            entries: list[tuple[PluginSpec | None, dict[str, Any] | None]] = [
+                (spec, catalog.get(spec.name)) for spec in active_plugins
+            ]
+            sections = [t("plugins.commands_header")]
+            for spec, manifest in entries:
+                sections.extend(
+                    await self._format_single_plugin_commands(
+                        spec=spec,
+                        manifest=manifest,
+                        show_state=False,
+                    )
+                )
+            return "\n".join(sections)
+
+        if normalized_target in ("all", "alle"):
+            entries = [(spec, catalog.get(spec.name)) for spec in active_plugins]
+            for name, manifest in catalog.items():
+                if name not in active_by_name:
+                    entries.append((None, manifest))
+            if not entries:
+                return t("plugins.commands_none_found")
+            sections = [t("plugins.commands_all_header")]
+            for spec, manifest in entries:
+                sections.extend(
+                    await self._format_single_plugin_commands(
+                        spec=spec,
+                        manifest=manifest,
+                        show_state=True,
+                    )
+                )
+            return "\n".join(sections)
+
+        spec = active_by_name.get(normalized_target)
+        manifest = catalog.get(normalized_target)
+        if spec is None and manifest is None:
+            return t("plugins.commands_unknown", name=target.strip())
+        lines = await self._format_single_plugin_commands(
+            spec=spec,
+            manifest=manifest,
+            show_state=True,
+        )
+        return "\n".join(lines)
+
     async def _run_plugin_and_reply(
         self,
         sender: ns.PublicKey,
@@ -2566,6 +2705,12 @@ class NostrAgentBridge(MembershipMixin):
                 await self.send_reply(sender, t("plugins.help"), protocol)
                 return
 
+            if sub_cmd in PLUGIN_COMMANDS_SUBCOMMANDS:
+                target = sub_rest.split(None, 1)[1].strip() if len(sub_parts) > 1 else ""
+                reply = await self._format_plugin_commands_reply(target)
+                await self.send_reply(sender, reply, protocol)
+                return
+
             if not sub_cmd:
                 if not active_plugins:
                     await self.send_reply(sender, t("plugins.none_enabled"), protocol)
@@ -2773,6 +2918,7 @@ class NostrAgentBridge(MembershipMixin):
             help_lines = [f"🤖 {self.bot_name}"]
             help_lines.extend(
                 [
+                    "• plugins — list enabled plugins (`plugins commands` / `plugins befehle` for plugin commands)",
                     "• route <request> — show routing and fallback chain without calling a model",
                     "• model — show or change model mode",
                     "• new — start a new agent session",

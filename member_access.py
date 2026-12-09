@@ -175,15 +175,22 @@ class MembershipMixin:
             await self.send_reply(sender, "No matching pending task. Codes are never forwarded to the agent.", protocol)
             return
         if first in {"users", "/users", "user", "/user", "plugins", "/plugins", "plugin", "/plugin"}:
-            if first.lstrip("/") in {"plugins", "plugin"} and len(parts) == 1:
-                names = [spec.name for spec in getattr(self, "plugins", [])]
-                await self.send_reply(
-                    sender,
-                    "Enabled plugins: " + (", ".join(names) if names else "(none)"),
-                    protocol,
-                )
-            else:
-                await self.send_reply(sender, "🔒 User and plugin management are owner-only.", protocol)
+            if first.lstrip("/") in {"plugins", "plugin"}:
+                if len(parts) == 1:
+                    names = [spec.name for spec in getattr(self, "plugins", [])]
+                    await self.send_reply(
+                        sender,
+                        "Enabled plugins: " + (", ".join(names) if names else "(none)"),
+                        protocol,
+                    )
+                    return
+                sub_cmd = parts[1].casefold()
+                if sub_cmd in r.PLUGIN_COMMANDS_SUBCOMMANDS:
+                    target = cleaned.split(None, 2)[2].strip() if len(parts) >= 3 else ""
+                    reply = await self._format_plugin_commands_reply(target)
+                    await self.send_reply(sender, reply, protocol)
+                    return
+            await self.send_reply(sender, "🔒 User and plugin management are owner-only.", protocol)
             return
         spec = getattr(self, "plugin_triggers", {}).get(first)
         if spec is not None:
@@ -226,7 +233,8 @@ class MembershipMixin:
         if first in {"help", "/help", "?"}:
             await self.send_reply(sender, f"Your role: {entry['role']}. Chat is restricted; "
                                   "action roles use their own TOTP. Management is owner-only. "
-                                  "Use new to reset your chat; enroll <code> to activate your authenticator.", protocol)
+                                  "Use plugins commands to list plugin commands; new to reset your chat; "
+                                  "enroll <code> to activate your authenticator.", protocol)
             return
         if first in {"model", "/model", "!model", "modell", "/modell"}:
             if len(parts) == 1:

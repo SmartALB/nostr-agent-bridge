@@ -325,6 +325,16 @@ class MembershipTests(unittest.IsolatedAsyncioTestCase):
             await self.bot.handle_command(self.member, "plugins enable inbox-note", "nip17", "mgmt")
             self.assertFalse(self.bot._pending_plugin_mgmt)
 
+            # Members can list commands of active and catalog plugins without gaining management rights.
+            await self.bot.handle_command(self.chat, "plugins commands", "nip17", "chat-cmds")
+            self.assertIn("test-miner", self.bot.send_reply.call_args_list[-1].args[1])
+            await self.bot.handle_command(self.chat, "plugins befehle alle", "nip17", "chat-cmds-all")
+            reply_all = self.bot.send_reply.call_args_list[-1].args[1]
+            self.assertIn("test-miner", reply_all)
+            self.assertIn("inbox-note", reply_all)
+            await self.bot.handle_command(self.member, "plugins commands bitaxe", "nip17", "member-cmd-one")
+            self.assertIn("bitaxe restart", self.bot.send_reply.call_args_list[-1].args[1])
+
     async def test_disabled_plugin_cannot_run_from_pending(self):
         spec = PluginSpec(name="test", triggers=("test",), command=("/test/plugin",), requires_totp=True)
         self.bot.plugin_triggers = {"test": spec}

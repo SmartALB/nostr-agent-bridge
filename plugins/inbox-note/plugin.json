@@ -6,5 +6,19 @@
   "triggers": ["note", "/note"],
   "requires_totp": false,
   "timeout_seconds": 10,
-  "default_args": ["--file", "{STATE_DIR}/inbox.md"]
+  "default_args": ["--file", "{STATE_DIR}/inbox.md"],
+  "commands": [
+    {
+      "usage": "{trigger} <text>",
+      "description": "Append a timestamped note (deduplicated by request_id)"
+    },
+    {
+      "usage": "{trigger} list",
+      "description": "Show the last 5 notes"
+    },
+    {
+      "usage": "{trigger} help",
+      "description": "Show plugin help"
+    }
+  ]
 }

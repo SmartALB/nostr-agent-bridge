@@ -10,5 +10,34 @@
   "required_arg_flag": "--allow-service",
   "required_arg_multiple": true,
   "required_arg_pattern": "^[A-Za-z0-9@._-]{1,128}$",
-  "required_arg_hint": "<unit.service> [unit2.timer ...]"
+  "required_arg_hint": "<unit.service> [unit2.timer ...]",
+  "commands": [
+    {
+      "usage": "{trigger} list",
+      "description": "List allowlisted user services"
+    },
+    {
+      "usage": "{trigger} status <service>",
+      "description": "Show active state of an allowlisted service"
+    },
+    {
+      "usage": "{trigger} start <service>",
+      "description": "Start an allowlisted service",
+      "requires_totp": true
+    },
+    {
+      "usage": "{trigger} stop <service>",
+      "description": "Stop an allowlisted service",
+      "requires_totp": true
+    },
+    {
+      "usage": "{trigger} restart <service>",
+      "description": "Restart an allowlisted service",
+      "requires_totp": true
+    },
+    {
+      "usage": "{trigger} help",
+      "description": "Show plugin help"
+    }
+  ]
 }

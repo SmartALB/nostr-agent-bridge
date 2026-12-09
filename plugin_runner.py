@@ -64,6 +64,13 @@ RESERVED_TRIGGERS = frozenset(
 
 
 @dataclass(frozen=True)
+class PluginCommandSpec:
+    usage: str
+    description: str = ""
+    requires_totp: bool = False
+
+
+@dataclass(frozen=True)
 class PluginSpec:
     name: str
     triggers: tuple[str, ...]
@@ -72,6 +79,86 @@ class PluginSpec:
     totp_subcommands: tuple[str, ...] = ()
     timeout_seconds: int = 15
     workdir: str | None = None
+    commands: tuple[PluginCommandSpec, ...] = ()
+
+
+def parse_plugin_commands(raw_commands: Any, plugin_name: str) -> tuple[PluginCommandSpec, ...]:
+    """Validate and parse an optional list of declarative plugin command entries."""
+    if raw_commands is None:
+        return ()
+    if not isinstance(raw_commands, list):
+        raise ValueError(f"Plugin '{plugin_name}' commands must be a list of objects.")
+    parsed: list[PluginCommandSpec] = []
+    for idx, item in enumerate(raw_commands):
+        if not isinstance(item, dict):
+            raise ValueError(f"Plugin '{plugin_name}' commands[{idx}] must be a JSON object.")
+        usage = item.get("usage")
+        if not isinstance(usage, str) or not usage.strip():
+            raise ValueError(
+                f"Plugin '{plugin_name}' commands[{idx}].usage must be a non-empty string."
+            )
+        desc = item.get("description", "")
+        if desc is None:
+            desc = ""
+        if not isinstance(desc, str):
+            raise ValueError(
+                f"Plugin '{plugin_name}' commands[{idx}].description must be a string."
+            )
+        req_totp = item.get("requires_totp", False)
+        if not isinstance(req_totp, bool):
+            raise ValueError(
+                f"Plugin '{plugin_name}' commands[{idx}].requires_totp must be a boolean."
+            )
+        parsed.append(
+            PluginCommandSpec(
+                usage=" ".join(usage.strip().split()),
+                description=" ".join(desc.strip().split()),
+                requires_totp=req_totp,
+            )
+        )
+    return tuple(parsed)
+
+
+def resolve_plugin_command_specs(
+    spec: PluginSpec | None,
+    manifest: dict[str, Any] | None = None,
+) -> tuple[PluginCommandSpec, ...]:
+    """Return declarative command specs, preferring plugins.json over plugin.json manifest."""
+    if spec is not None and spec.commands:
+        return spec.commands
+    if isinstance(manifest, dict) and manifest.get("commands") is not None:
+        name = spec.name if spec is not None else str(manifest.get("name") or "plugin")
+        try:
+            return parse_plugin_commands(manifest.get("commands"), name)
+        except ValueError:
+            return ()
+    return ()
+
+
+def format_plugin_command_line(
+    cmd: PluginCommandSpec,
+    *,
+    primary_trigger: str,
+    force_totp: bool = False,
+    totp_subcommands: Sequence[str] = (),
+) -> str:
+    """Format one declarative plugin command with trigger substitution and 2FA tag."""
+    rendered_usage = cmd.usage.replace("{trigger}", primary_trigger)
+    needs_totp = force_totp or cmd.requires_totp
+    if not needs_totp and totp_subcommands:
+        normalized_totp = {item.strip().casefold() for item in totp_subcommands if item.strip()}
+        remainder = rendered_usage
+        if remainder.casefold().startswith(primary_trigger.casefold()):
+            tail = remainder[len(primary_trigger) :]
+            if not tail or tail[0].isspace():
+                remainder = tail.strip()
+        first_sub = remainder.casefold().split()[0] if remainder.split() else ""
+        if first_sub in normalized_totp:
+            needs_totp = True
+    totp_tag = " (2FA)" if needs_totp else ""
+    if cmd.description:
+        return f"  - `{rendered_usage}` — {cmd.description}{totp_tag}"
+    return f"  - `{rendered_usage}`{totp_tag}"
 
 
 def plugin_requires_totp(spec: PluginSpec, plugin_args: str) -> bool:
@@ -155,6 +242,8 @@ def _parse_single_plugin(
         if not isinstance(workdir, str) or not os.path.isabs(workdir) or not os.path.isdir(workdir):
             raise ValueError(f"Plugin '{name}' workdir must be an existing absolute directory.")
 
+    commands = parse_plugin_commands(entry.get("commands"), name)
+
     return PluginSpec(
         name=name,
         triggers=tuple(triggers),
@@ -163,6 +252,7 @@ def _parse_single_plugin(
         totp_subcommands=totp_subcommands,
         timeout_seconds=timeout,
         workdir=workdir,
+        commands=commands,
     )
 
 

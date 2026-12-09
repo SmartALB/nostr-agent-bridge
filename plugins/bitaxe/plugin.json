@@ -9,5 +9,20 @@
   "timeout_seconds": 15,
   "required_arg_flag": "--host",
   "required_arg_pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}$",
-  "required_arg_hint": "<lan-ip>"
+  "required_arg_hint": "<lan-ip>",
+  "commands": [
+    {
+      "usage": "{trigger} [status]",
+      "description": "Show live hashrate, power, temps, and shares"
+    },
+    {
+      "usage": "{trigger} restart",
+      "description": "Restart the miner",
+      "requires_totp": true
+    },
+    {
+      "usage": "{trigger} help",
+      "description": "Show plugin help"
+    }
+  ]
 }
