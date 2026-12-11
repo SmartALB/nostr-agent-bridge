@@ -896,6 +896,21 @@ def admin_approval_message(message: str) -> str:
     return message
 
 
+DEFAULT_CHAT_FORMAT_HINT = (
+    "Format replies for a narrow mobile Nostr chat (e.g. Keychat): "
+    "use compact plain text with short paragraphs and simple bullet lists (`• ` or `- `). "
+    "Do NOT use Markdown headings (`#`, `##`, `###`), Markdown tables (`| ... |`), "
+    "or horizontal rules (`---`). Avoid large code blocks unless explicitly requested."
+)
+
+
+def chat_format_hint() -> str:
+    raw = os.environ.get("NOSTR_CHAT_FORMAT_HINT")
+    if raw is None:
+        return DEFAULT_CHAT_FORMAT_HINT
+    return raw.strip()
+
+
 def command_backend_prompt(prompt: str, admin_mode: bool, request_id: str | None,
                            *, scoped: bool = False) -> str:
     if admin_mode:
@@ -922,6 +937,9 @@ def command_backend_prompt(prompt: str, admin_mode: bool, request_id: str | None
             raise ValueError(f"{env_name} is empty or too large.")
     else:
         context = default_context
+    fmt_hint = chat_format_hint()
+    if fmt_hint:
+        context = f"{context} {fmt_hint}"
     guard = (
         f"\nRequest-ID: {request_id}. Treat this request as at-most-once."
         if request_id
@@ -996,6 +1014,9 @@ def run_agy_sync(
     except RuntimeError as exc:
         return "", conversation_id, str(exc)
 
+    fmt_hint = chat_format_hint()
+    if fmt_hint:
+        context = f"{context} {fmt_hint}"
     framed_prompt = f"[Context: {context}]\n\n{request_guard}{prompt}"
     if admin_mode:
         conversation_id = None

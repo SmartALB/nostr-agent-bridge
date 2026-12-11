@@ -99,6 +99,18 @@ class NaturalActionTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(nostr_bot, "ADMIN_ENABLED", False):
             self.assertNotIn("[[NEED_ADMIN", nostr_bot.command_backend_prompt("task", False, "id"))
 
+    def test_mobile_chat_format_hint_included_and_configurable(self):
+        safe_prompt = nostr_bot.command_backend_prompt("hello", False, "req-1")
+        admin_prompt = nostr_bot.command_backend_prompt("check status", True, "req-2")
+        self.assertIn("Do NOT use Markdown headings", safe_prompt)
+        self.assertIn("Do NOT use Markdown headings", admin_prompt)
+        with patch.dict(os.environ, {"NOSTR_CHAT_FORMAT_HINT": ""}, clear=False):
+            disabled_prompt = nostr_bot.command_backend_prompt("hello", False, "req-3")
+            self.assertNotIn("Do NOT use Markdown headings", disabled_prompt)
+        with patch.dict(os.environ, {"NOSTR_CHAT_FORMAT_HINT": "Reply in 3 bullets max."}, clear=False):
+            custom_prompt = nostr_bot.command_backend_prompt("hello", False, "req-4")
+            self.assertIn("Reply in 3 bullets max.", custom_prompt)
+
     async def test_admin_turn_never_receives_or_overwrites_chat_conversation_id(self):
         with patch.object(nostr_bot, "run_agent_sync") as run:
             run.return_value = (
