@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -179,6 +180,10 @@ AUTO_HELLO_ON_FIRST_START = os.environ.get(
 )
 UNAUTHORIZED_LOG_INTERVAL_SECONDS = 60.0
 UNAUTHORIZED_LOG_MAX_ENTRIES = 256
+NOSTR_SOCKS5_PROXY = os.environ.get("NOSTR_SOCKS5_PROXY", "").strip()
+NOSTR_SOCKS5_PROXY_TARGET = (
+    os.environ.get("NOSTR_SOCKS5_PROXY_TARGET", "all").strip().lower() or "all"
+)
 NEED_ADMIN_RE = re.compile(r"\[\[NEED_ADMIN:\s*(.+?)\s*\]\]", re.S)
 NEED_ADMIN_MAX_CHARS = 2000
 AGENT_PLUGIN_TOOLS = os.environ.get("NOSTR_AGENT_PLUGIN_TOOLS", "1").strip().lower() not in (
@@ -903,6 +908,67 @@ def parse_allowed_pubkeys(raw: str) -> set[str]:
     return allowed
 
 
+def parse_socks5_proxy(raw: str, target: str = "all") -> tuple[str | None, str]:
+    """Validate and normalize an optional SOCKS5 proxy address (IP:PORT) and target mode."""
+    cleaned = raw.strip()
+    norm_target = (target.strip().lower() or "all")
+    if norm_target not in ("all", "onion"):
+        raise ValueError(
+            f"NOSTR_SOCKS5_PROXY_TARGET must be 'all' or 'onion' (got {target!r})."
+        )
+    if not cleaned:
+        return None, norm_target
+    for prefix in ("socks5h://", "socks5://"):
+        if cleaned.lower().startswith(prefix):
+            cleaned = cleaned[len(prefix):].strip()
+            break
+    cleaned = cleaned.rstrip("/")
+    if not cleaned:
+        raise ValueError("NOSTR_SOCKS5_PROXY is empty after stripping scheme.")
+
+    host_str: str
+    port_str: str
+    if cleaned.startswith("["):
+        if "]:" not in cleaned:
+            raise ValueError(f"Invalid IPv6 NOSTR_SOCKS5_PROXY syntax: {raw!r}")
+        host_str, port_str = cleaned[1:].split("]:", 1)
+    else:
+        if ":" not in cleaned:
+            raise ValueError(f"NOSTR_SOCKS5_PROXY must include host:port (got {raw!r}).")
+        host_str, port_str = cleaned.rsplit(":", 1)
+
+    host_str = host_str.strip()
+    if host_str.lower() == "localhost":
+        host_str = "127.0.0.1"
+    try:
+        addr = ipaddress.ip_address(host_str)
+    except ValueError as exc:
+        raise ValueError(
+            f"NOSTR_SOCKS5_PROXY host must be an IP address or localhost (got {raw!r})."
+        ) from exc
+    if not port_str.isdigit():
+        raise ValueError(f"NOSTR_SOCKS5_PROXY port must be numeric (got {raw!r}).")
+    port = int(port_str)
+    if not (1 <= port <= 65535):
+        raise ValueError(f"NOSTR_SOCKS5_PROXY port must be between 1 and 65535 (got {port}).")
+    formatted = f"[{addr}]:{port}" if addr.version == 6 else f"{addr}:{port}"
+    return formatted, norm_target
+
+
+def build_nostr_client(
+    proxy_raw: str | None = None,
+    proxy_target: str | None = None,
+) -> tuple[ns.Client, str | None, str]:
+    """Create a nostr-sdk Client, optionally routed through a SOCKS5/Tor proxy."""
+    raw = NOSTR_SOCKS5_PROXY if proxy_raw is None else proxy_raw
+    target = NOSTR_SOCKS5_PROXY_TARGET if proxy_target is None else proxy_target
+    proxy_addr, norm_target = parse_socks5_proxy(raw, target)
+    if not proxy_addr:
+        return ns.Client(), None, norm_target
+    proxy = ns.Proxy.onion(proxy_addr) if norm_target == "onion" else ns.Proxy.all(proxy_addr)
+    return ns.ClientBuilder().proxy(proxy).build(), proxy_addr, norm_target
+
+
 def parse_relays(raw: str) -> list[str]:
     relays = [r.strip() for r in raw.split(",") if r.strip()]
     return relays or ["wss://premium.primal.net", "wss://relay.primal.net", "wss://nos.lol"]
@@ -1513,7 +1579,7 @@ class NostrAgentBridge(MembershipMixin):
         self.seen_events = BoundedSeenSet(maxlen=2000)
         self.seen_messages = BoundedSeenSet(maxlen=1000)
         self.idempotency = IdempotencyStore(IDEMPOTENCY_DB_FILE)
-        self.client = ns.Client()
+        self.client, self.proxy_addr, self.proxy_target = build_nostr_client()
         self._sender_locks: dict[str, asyncio.Lock] = {}
         self._agent_semaphore = asyncio.Semaphore(MAX_CONCURRENT_AGENTS)
         self._active_runs: dict[str, _ActiveRun] = {}
@@ -1878,12 +1944,15 @@ class NostrAgentBridge(MembershipMixin):
             await self.maybe_send_initial_hello()
             await self.maybe_send_initial_hello_to_members()
 
+    def _connect_timeout(self) -> timedelta:
+        return timedelta(seconds=15 if getattr(self, "proxy_addr", None) else 5)
+
     async def send_hello_to_owner(self, message: str | None = None) -> bool:
         """Connect to relays, publish configured relay metadata, and send one NIP-17 hello DM."""
         for url in self.relays:
             await self.client.add_relay(ns.RelayUrl.parse(url))
         try:
-            await self.client.connect(timedelta(seconds=5))
+            await self.client.connect(self._connect_timeout())
             relays_map = await self.client.relays()
             connected = sum(
                 1 for relay in relays_map.values() if _is_relay_connected(relay.status())
@@ -1905,7 +1974,7 @@ class NostrAgentBridge(MembershipMixin):
         for url in self.relays:
             await self.client.add_relay(ns.RelayUrl.parse(url))
         try:
-            await self.client.connect(timedelta(seconds=5))
+            await self.client.connect(self._connect_timeout())
             ok_timeout = timedelta(seconds=8)
             delivered_all = True
             for part in chunk_text(text):
@@ -3006,6 +3075,16 @@ class NostrAgentBridge(MembershipMixin):
         else:
             lines.append(t("status.relays_unavailable", total=len(configured_relays)))
 
+        proxy_addr = getattr(self, "proxy_addr", None)
+        if proxy_addr:
+            lines.append(
+                t(
+                    "status.proxy",
+                    proxy=proxy_addr,
+                    target=getattr(self, "proxy_target", "all"),
+                )
+            )
+
         state = load_bot_state()
         user_state = sender_ai_state(state, sender_hex)
         configured_mode = str(user_state.get("model_mode") or "auto")
@@ -3667,6 +3746,8 @@ class NostrAgentBridge(MembershipMixin):
     async def run(self) -> None:
         log.info("Starting %s | Bot: %s…", self.bot_name, self.bot_pk.to_bech32()[:16])
         log.info("Authorized pubkeys: %d | Relays: %d", len(self.allowed_pubkeys), len(self.relays))
+        if getattr(self, "proxy_addr", None):
+            log.info("SOCKS5 proxy enabled: %s (target=%s)", self.proxy_addr, self.proxy_target)
         if self.plugins:
             log.info(
                 "Loaded plugins: %d (%s)",
@@ -3679,7 +3760,7 @@ class NostrAgentBridge(MembershipMixin):
         for url in self.relays:
             await self.client.add_relay(ns.RelayUrl.parse(url))
 
-        await self.client.connect(timedelta(seconds=5))
+        await self.client.connect(self._connect_timeout())
         relays_map = await self.client.relays()
         connected = sum(1 for relay in relays_map.values() if _is_relay_connected(relay.status()))
         log.info("Relay status: %d/%d connected", connected, len(relays_map))

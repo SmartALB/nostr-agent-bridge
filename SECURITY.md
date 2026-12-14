@@ -45,7 +45,10 @@ contact channel.
 
 NIP-17 hides message content from relays and reduces exposed metadata, but it
 does not hide all network metadata. Relays and network observers can still
-learn timing, traffic patterns, relay usage, and connection addresses.
+learn timing, traffic patterns, relay usage, and connection addresses. To hide
+the bridge host's IP address from relays (or connect to `.onion` relays), set
+`NOSTR_SOCKS5_PROXY=127.0.0.1:9050` (with `NOSTR_SOCKS5_PROXY_TARGET=all` or
+`onion`).
 
 For the tested Keychat integration, the bot must initiate the regular NIP-17
 conversation with the owner. This initial message exposes the same timing and

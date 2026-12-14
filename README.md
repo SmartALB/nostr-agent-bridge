@@ -74,6 +74,7 @@ Most remote interfaces for local CLI AI agents force an awkward trade-off:
 ## Features
 
 - NIP-17 Gift Wrap transport; legacy NIP-04 can be enabled explicitly
+- optional SOCKS5/Tor proxy routing (`NOSTR_SOCKS5_PROXY`, supporting `all` or `.onion`-only relays)
 - fail-closed owner key plus transport-level sender allowlist
 - durable SQLite idempotency for duplicate relay events
 - metadata-only logging by default

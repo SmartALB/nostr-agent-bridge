@@ -928,6 +928,39 @@ class QuickWinsTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn(directive, unit_text)
 
+    def test_socks5_proxy_parsing_and_client_builder(self) -> None:
+        self.assertEqual(nostr_bot.parse_socks5_proxy(""), (None, "all"))
+        self.assertEqual(nostr_bot.parse_socks5_proxy("127.0.0.1:9050"), ("127.0.0.1:9050", "all"))
+        self.assertEqual(
+            nostr_bot.parse_socks5_proxy("socks5h://localhost:9050/", "onion"),
+            ("127.0.0.1:9050", "onion"),
+        )
+        self.assertEqual(
+            nostr_bot.parse_socks5_proxy("socks5://[::1]:9050", "ALL"),
+            ("[::1]:9050", "all"),
+        )
+        for bad_proxy, bad_target in (
+            ("127.0.0.1", "all"),
+            ("127.0.0.1:0", "all"),
+            ("127.0.0.1:70000", "all"),
+            ("example.com:9050", "all"),
+            ("127.0.0.1:9050", "invalid"),
+        ):
+            with self.assertRaises(ValueError):
+                nostr_bot.parse_socks5_proxy(bad_proxy, bad_target)
+
+        client_direct, addr_direct, _ = nostr_bot.build_nostr_client("", "all")
+        self.assertIsInstance(client_direct, nostr_bot.ns.Client)
+        self.assertIsNone(addr_direct)
+
+        client_all, addr_all, target_all = nostr_bot.build_nostr_client("127.0.0.1:9050", "all")
+        self.assertIsInstance(client_all, nostr_bot.ns.Client)
+        self.assertEqual((addr_all, target_all), ("127.0.0.1:9050", "all"))
+
+        client_onion, addr_onion, target_onion = nostr_bot.build_nostr_client("socks5h://127.0.0.1:9050", "onion")
+        self.assertIsInstance(client_onion, nostr_bot.ns.Client)
+        self.assertEqual((addr_onion, target_onion), ("127.0.0.1:9050", "onion"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

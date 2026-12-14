@@ -48,6 +48,7 @@
   "status.relays": "• Relays: {connected}/{total} connected",
   "status.relays_offline": "• Offline relays: {relays}",
   "status.relays_unavailable": "• Relays: {total} configured (live status unavailable)",
+  "status.proxy": "• Proxy: {proxy} ({target})",
   "status.backend": "• Backend: {backend} (model mode: {mode})",
   "status.admin_enabled": "• Admin 2FA: enabled ({profile})",
   "status.admin_disabled": "• Admin 2FA: disabled",
