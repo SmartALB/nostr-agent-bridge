@@ -2150,19 +2150,36 @@ class NostrAgentBridge(MembershipMixin):
             await self.send_reply(sender, reply + model_footer, protocol)
             return True
 
+        def member_still_authorized() -> bool:
+            if self._is_owner(sender):
+                return True
+            return bool(
+                self._member(sender)
+                and spec in tuple(getattr(self, "plugins", ()) or ())
+            )
+
+        if not member_still_authorized():
+            await self.send_reply(sender, "🔒 Membership changed; no plugin started.", protocol)
+            return True
+
         log.info(
             "Running non-TOTP plugin '%s' via NEED_PLUGIN (request=%s)",
             spec.name,
             request_id or "-",
         )
-        plugin_out, plugin_err = await asyncio.to_thread(
-            run_plugin_sync,
-            spec,
-            trigger=eff_trigger,
-            args=plugin_args,
-            request_id=request_id,
-            admin_approved=False,
-        )
+
+        def run_authorized_plugin():
+            if not member_still_authorized():
+                return "", "Member authorization changed; no plugin started."
+            return run_plugin_sync(
+                spec,
+                trigger=eff_trigger,
+                args=plugin_args,
+                request_id=request_id,
+                admin_approved=False,
+            )
+
+        plugin_out, plugin_err = await asyncio.to_thread(run_authorized_plugin)
         if plugin_err:
             log.warning(
                 "Plugin '%s' failed via NEED_PLUGIN (request=%s): %s",

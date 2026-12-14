@@ -884,6 +884,26 @@ class PluginCommandsListingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Plain.", reply5)
         self.assertNotIn("plugin:bitaxe:status", reply5)
 
+        # 5) Revoked member during agent run is blocked before non-TOTP NEED_PLUGIN runs
+        bot.send_reply.reset_mock()
+        revoked = {"active": True}
+        bot._member = lambda s: ({"role": "chat", "revision": "1", "enrolled": False} if revoked["active"] else None)
+
+        def revoke_mid_run(prompt, conv_id, **kwargs):
+            revoked["active"] = False
+            return "Running.\n[[NEED_PLUGIN: bitaxe status]]", None, None
+
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", state_file),
+            patch.object(nostr_bot, "ACK_DELAY_SECONDS", 5.0),
+            patch.object(nostr_bot, "AGENT_PLUGIN_TOOLS", True),
+            patch.object(nostr_bot, "run_agent_sync", side_effect=revoke_mid_run),
+        ):
+            await bot.handle_agent_prompt(chat_member, "status", "nip17", request_id="req-plug-6")
+        reply6 = bot.send_reply.await_args.args[1]
+        self.assertIn("🔒", reply6)
+        self.assertNotIn("plugin:bitaxe:status", reply6)
+
 
 if __name__ == "__main__":
     unittest.main()
