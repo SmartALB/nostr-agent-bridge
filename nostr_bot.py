@@ -148,6 +148,7 @@ SEND_REPLY_MAX_ATTEMPTS = 3
 SEND_REPLY_RETRY_DELAYS: tuple[float, ...] = (1.5, 4.0)
 SEND_REPLY_CHUNK_DELAY_SECONDS = 0.35
 MAX_CONCURRENT_AGENTS = max(1, int(os.environ.get("NOSTR_MAX_CONCURRENT_AGENTS", "2")))
+ACK_DELAY_SECONDS = max(0.0, float(os.environ.get("NOSTR_ACK_DELAY_SECONDS", "0")))
 ADMIN_MAX_FAILS = 5
 ADMIN_LOCKOUT_SECONDS = 300
 ADMIN_PENDING_TTL_SECONDS = 120
@@ -1077,22 +1078,20 @@ def run_agy_sync(
         env["PATH"] = local_bin + ":" + env.get("PATH", "/usr/bin:/bin")
 
     try:
-        proc = subprocess.run(
+        returncode, raw_out, raw_err, timed_out = _run_process_group(
             cmd,
+            input_text=None,
             cwd=AGY_WORKDIR,
             env=env,
-            capture_output=True,
-            text=True,
             timeout=AGY_TIMEOUT_SECONDS + 15,
-            check=False,
         )
-    except subprocess.TimeoutExpired:
-        return "", conversation_id, f"Timed out after {AGY_TIMEOUT_SECONDS}s."
     except OSError as exc:
         return "", conversation_id, f"Failed to start: {exc}"
+    if timed_out:
+        return "", conversation_id, f"Timed out after {AGY_TIMEOUT_SECONDS}s."
 
-    raw_out = (proc.stdout or "").strip()
-    raw_err = (proc.stderr or "").strip()
+    raw_out = (raw_out or "").strip()
+    raw_err = (raw_err or "").strip()
 
     # Parse last JSON line if stdout has any extra prefix lines
     data: dict[str, Any] | None = None
@@ -1114,10 +1113,10 @@ def run_agy_sync(
         err_detail = data.get("error") or response or raw_err or f"Status {status or proc.returncode}"
         return "", new_conv_id, str(err_detail)
 
-    if proc.returncode == 0 and raw_out:
+    if returncode == 0 and raw_out:
         return raw_out, conversation_id, None
 
-    err_msg = (raw_err or raw_out or f"Exit code {proc.returncode}")[-400:]
+    err_msg = (raw_err or raw_out or f"Exit code {returncode}")[-400:]
     return "", conversation_id, err_msg
 
 
@@ -1222,18 +1221,62 @@ def run_command_backend_sync(
     return response.strip(), next_conversation or conversation_id, None
 
 
+_CURRENT_ACTIVE_RUN = threading.local()
+
+
+def _kill_process_group(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+class _ActiveRun:
+    """Thread-safe handle for cancelling a running backend process group."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pid: int | None = None
+        self.cancelled = False
+
+    def bind_pid(self, pid: int) -> None:
+        with self._lock:
+            self._pid = pid
+            should_kill = self.cancelled
+        if should_kill:
+            _kill_process_group(pid)
+
+    def clear_pid(self) -> None:
+        with self._lock:
+            self._pid = None
+
+    def cancel(self) -> bool:
+        with self._lock:
+            if self.cancelled:
+                return False
+            self.cancelled = True
+            pid = self._pid
+        if pid is not None:
+            _kill_process_group(pid)
+        return True
+
+
 def _run_process_group(
     args: list[str],
     *,
-    input_text: str,
+    input_text: str | None,
     cwd: str,
     env: dict[str, str],
     timeout: float,
+    active_run: _ActiveRun | None = None,
 ) -> tuple[int, str, str, bool]:
-    """Run a backend in its own session and kill the full process group on timeout."""
+    """Run a backend in its own session and kill the full process group on timeout or cancel."""
+    run_handle = active_run if active_run is not None else getattr(_CURRENT_ACTIVE_RUN, "handle", None)
+    if run_handle is not None and run_handle.cancelled:
+        return -signal.SIGKILL, "", "", False
     process = subprocess.Popen(
         args,
-        stdin=subprocess.PIPE,
+        stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=cwd,
@@ -1241,16 +1284,18 @@ def _run_process_group(
         text=True,
         start_new_session=True,
     )
+    if run_handle is not None:
+        run_handle.bind_pid(process.pid)
     try:
         stdout, stderr = process.communicate(input=input_text, timeout=timeout)
         return process.returncode, stdout, stderr, False
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _kill_process_group(process.pid)
         stdout, stderr = process.communicate()
         return process.returncode, stdout, stderr, True
+    finally:
+        if run_handle is not None:
+            run_handle.clear_pid()
 
 
 def run_agent_sync(
@@ -1395,6 +1440,7 @@ class NostrAgentBridge(MembershipMixin):
         self.client = ns.Client()
         self._sender_locks: dict[str, asyncio.Lock] = {}
         self._agent_semaphore = asyncio.Semaphore(MAX_CONCURRENT_AGENTS)
+        self._active_runs: dict[str, _ActiveRun] = {}
         self._admin_fails: deque[float] = deque()
         self._admin_lockout_until = 0.0
         self._pending_admin: dict[str, tuple[str, float, str | None, str]] = {}
@@ -1436,6 +1482,29 @@ class NostrAgentBridge(MembershipMixin):
         async with self._get_sender_lock(sender_hex):
             async with self._get_agent_semaphore():
                 yield
+
+    def _register_active_run(self, sender_hex: str) -> _ActiveRun:
+        runs = getattr(self, "_active_runs", None)
+        if runs is None:
+            runs = {}
+            self._active_runs = runs
+        handle = _ActiveRun()
+        runs[sender_hex] = handle
+        return handle
+
+    def _clear_active_run(self, sender_hex: str, handle: _ActiveRun) -> None:
+        runs = getattr(self, "_active_runs", None)
+        if runs is not None and runs.get(sender_hex) is handle:
+            runs.pop(sender_hex, None)
+
+    def _abort_active_run(self, sender_hex: str) -> bool:
+        runs = getattr(self, "_active_runs", None)
+        if not runs:
+            return False
+        handle = runs.get(sender_hex)
+        if handle is None:
+            return False
+        return handle.cancel()
 
     def _log_unauthorized_sender(self, sender: ns.PublicKey, protocol: str) -> None:
         """Log unauthorized senders with bounded memory and per-sender rate limiting."""
@@ -1916,13 +1985,19 @@ class NostrAgentBridge(MembershipMixin):
                 and approved_member_profile == self._member_profile(sender)
                 and not (GENERAL_AGENT_ENABLED and member["role"] == "operator"))))
 
-        def run_authorized_backend(conversation, model):
+        def run_authorized_backend(conversation, model, active_run: _ActiveRun):
             # Recheck in the worker too: thread-pool scheduling can wait after
             # the event-loop check. This does not cancel already started work.
+            if active_run.cancelled:
+                return "", None, "Aborted by user."
             if not member_authorized():
                 return "", None, "Membership or task permissions changed; no agent started."
-            return run_agent_sync(prompt, conversation, admin_mode=admin_mode,
-                                  model=model, request_id=request_id)
+            _CURRENT_ACTIVE_RUN.handle = active_run
+            try:
+                return run_agent_sync(prompt, conversation, admin_mode=admin_mode,
+                                      model=model, request_id=request_id)
+            finally:
+                _CURRENT_ACTIVE_RUN.handle = None
 
         state_preview = load_bot_state()
         preview_user = sender_ai_state(state_preview, sender_hex)
@@ -2009,65 +2084,113 @@ class NostrAgentBridge(MembershipMixin):
                 chosen_preset,
                 ordered,
             )
+            ack_task: asyncio.Task[None] | None = None
             if admin_mode:
                 await self.send_reply(
                     sender,
                     f"🔐 2FA confirmed — executing admin task… ({first_label})",
                     protocol,
                 )
-            else:
+            elif ACK_DELAY_SECONDS <= 0:
                 await self.send_reply(sender, f"🤔 One moment… ({first_label})", protocol)
+            else:
+                async def _send_delayed_ack() -> None:
+                    await asyncio.sleep(ACK_DELAY_SECONDS)
+                    await self.send_reply(sender, f"🤔 One moment… ({first_label})", protocol)
+
+                ack_task = asyncio.create_task(_send_delayed_ack())
 
             conv_id: str | None = None if admin_mode else (user_state.get("conversation_id") or None)
             response, new_conv_id, err = "", conv_id, None
             is_perm_denied = False
             used_label = first_label
             used_preset = ordered[0]
+            active_run = self._register_active_run(sender_hex)
 
-            for preset in ordered:
-                chosen_model, model_label = preset_to_model(preset)
-                used_label = model_label
-                used_preset = preset
-                attempt_started = time.monotonic()
-                if not member_authorized():
-                    await self.send_reply(sender, "🔒 Membership changed; no agent started.", protocol)
-                    return
-                response, new_conv_id, err = await asyncio.to_thread(
-                    run_authorized_backend,
-                    conv_id,
-                    chosen_model,
-                )
-                error_kind = classify_model_error(err)
-
-                # Retry a clearly invalid conversation ID once without old context.
-                # Admin turns are never retried because tools may already have taken effect.
-                if (
-                    err
-                    and conv_id
-                    and error_kind == "conversation"
-                    and not admin_mode
-                    and RETRY_POLICY["conversation_retry"]
-                ):
-                    log.warning(
-                        "Failed to resume conversation (%s); starting a new one.",
-                        log_content(err),
-                    )
+            try:
+                for preset in ordered:
+                    if active_run.cancelled:
+                        break
+                    chosen_model, model_label = preset_to_model(preset)
+                    used_label = model_label
+                    used_preset = preset
+                    attempt_started = time.monotonic()
+                    if not member_authorized():
+                        await self.send_reply(sender, "🔒 Membership changed; no agent started.", protocol)
+                        return
                     response, new_conv_id, err = await asyncio.to_thread(
                         run_authorized_backend,
-                        None,
+                        conv_id,
                         chosen_model,
+                        active_run,
                     )
+                    if active_run.cancelled:
+                        break
                     error_kind = classify_model_error(err)
 
-                duration = time.monotonic() - attempt_started
-                is_perm_denied = error_kind == "permission"
-                key = chosen_model or preset
+                    # Retry a clearly invalid conversation ID once without old context.
+                    # Admin turns are never retried because tools may already have taken effect.
+                    if (
+                        err
+                        and conv_id
+                        and error_kind == "conversation"
+                        and not admin_mode
+                        and RETRY_POLICY["conversation_retry"]
+                    ):
+                        log.warning(
+                            "Failed to resume conversation (%s); starting a new one.",
+                            log_content(err),
+                        )
+                        response, new_conv_id, err = await asyncio.to_thread(
+                            run_authorized_backend,
+                            None,
+                            chosen_model,
+                            active_run,
+                        )
+                        if active_run.cancelled:
+                            break
+                        error_kind = classify_model_error(err)
 
-                if err and admin_mode:
-                    # Never retry the admin task, but record a clearly classified
-                    # provider error for subsequent turns.
-                    if error_kind == "quota":
-                        exhausted[key] = time.time() + model_cooldown_seconds(error_kind, err)
+                    duration = time.monotonic() - attempt_started
+                    is_perm_denied = error_kind == "permission"
+                    key = chosen_model or preset
+
+                    if err and admin_mode:
+                        # Never retry the admin task, but record a clearly classified
+                        # provider error for subsequent turns.
+                        if error_kind == "quota":
+                            exhausted[key] = time.time() + model_cooldown_seconds(error_kind, err)
+                            transient.pop(key, None)
+                            save_bot_state(
+                                {
+                                    "exhausted_models": exhausted,
+                                    "transient_models": transient,
+                                }
+                            )
+                        elif error_kind == "transient":
+                            transient[key] = time.time() + model_cooldown_seconds(error_kind, err)
+                            save_bot_state(
+                                {
+                                    "exhausted_models": exhausted,
+                                    "transient_models": transient,
+                                }
+                            )
+                        log.error(
+                            "agent_result route=%s preset=%s model=%s result=%s duration=%.1fs "
+                            "(admin turn is not retried for safety: %s)",
+                            route_reason,
+                            preset,
+                            key,
+                            error_kind,
+                            duration,
+                            log_content(err, 600),
+                        )
+                        break
+
+                    if err and error_kind == "quota":
+                        cooldown_seconds = model_cooldown_seconds(error_kind, err)
+                        until = time.time() + cooldown_seconds
+                        exhausted[key] = until
                         transient.pop(key, None)
                         save_bot_state(
                             {
@@ -2075,101 +2198,86 @@ class NostrAgentBridge(MembershipMixin):
                                 "transient_models": transient,
                             }
                         )
-                    elif error_kind == "transient":
-                        transient[key] = time.time() + model_cooldown_seconds(error_kind, err)
+                        fallback_notes.append(f"{model_label} exhausted")
+                        log.warning(
+                            "agent_result request=%s route=%s preset=%s model=%s result=quota duration=%.1fs (%s)",
+                            request_id or "-",
+                            route_reason,
+                            preset,
+                            key,
+                            duration,
+                            log_content(err, 300),
+                        )
+                        if RETRY_POLICY["quota_fallback"]:
+                            continue
+                        break
+                    if err and error_kind == "transient":
+                        cooldown_seconds = model_cooldown_seconds(error_kind, err)
+                        until = time.time() + cooldown_seconds
+                        transient[key] = until
                         save_bot_state(
                             {
                                 "exhausted_models": exhausted,
                                 "transient_models": transient,
                             }
                         )
-                    log.error(
-                        "agent_result route=%s preset=%s model=%s result=%s duration=%.1fs "
-                        "(admin turn is not retried for safety: %s)",
-                        route_reason,
-                        preset,
-                        key,
-                        error_kind,
-                        duration,
-                        log_content(err, 600),
-                    )
+                        fallback_notes.append(f"{model_label} temporarily unavailable")
+                        log.warning(
+                            "agent_result request=%s route=%s preset=%s model=%s result=transient duration=%.1fs "
+                            "fallback=%s (%s)",
+                            request_id or "-",
+                            route_reason,
+                            preset,
+                            key,
+                            duration,
+                            RETRY_POLICY["transient_fallback"],
+                            log_content(err, 300),
+                        )
+                        # A timeout or disconnect can happen after a tool action has
+                        # already taken effect. Without tool-side idempotency, do not
+                        # attempt a second model by default.
+                        if RETRY_POLICY["transient_fallback"]:
+                            continue
+                        break
+                    if err:
+                        log.error(
+                            "agent_result route=%s preset=%s model=%s result=%s duration=%.1fs (%s)",
+                            route_reason,
+                            preset,
+                            key,
+                            error_kind,
+                            duration,
+                            log_content(err, 600),
+                        )
+                    else:
+                        exhausted.pop(key, None)
+                        transient.pop(key, None)
+                        log.info(
+                            "agent_result route=%s requested=%s used=%s model=%s result=success fallback=%s duration=%.1fs",
+                            route_reason,
+                            chosen_preset,
+                            preset,
+                            key,
+                            preset != chosen_preset,
+                            duration,
+                        )
                     break
+            finally:
+                self._clear_active_run(sender_hex, active_run)
+                if ack_task is not None and not ack_task.done():
+                    ack_task.cancel()
+                    try:
+                        await ack_task
+                    except asyncio.CancelledError:
+                        pass
 
-                if err and error_kind == "quota":
-                    cooldown_seconds = model_cooldown_seconds(error_kind, err)
-                    until = time.time() + cooldown_seconds
-                    exhausted[key] = until
-                    transient.pop(key, None)
-                    save_bot_state(
-                        {
-                            "exhausted_models": exhausted,
-                            "transient_models": transient,
-                        }
-                    )
-                    fallback_notes.append(f"{model_label} exhausted")
-                    log.warning(
-                        "agent_result request=%s route=%s preset=%s model=%s result=quota duration=%.1fs (%s)",
-                        request_id or "-",
-                        route_reason,
-                        preset,
-                        key,
-                        duration,
-                        log_content(err, 300),
-                    )
-                    if RETRY_POLICY["quota_fallback"]:
-                        continue
-                    break
-                if err and error_kind == "transient":
-                    cooldown_seconds = model_cooldown_seconds(error_kind, err)
-                    until = time.time() + cooldown_seconds
-                    transient[key] = until
-                    save_bot_state(
-                        {
-                            "exhausted_models": exhausted,
-                            "transient_models": transient,
-                        }
-                    )
-                    fallback_notes.append(f"{model_label} temporarily unavailable")
-                    log.warning(
-                        "agent_result request=%s route=%s preset=%s model=%s result=transient duration=%.1fs "
-                        "fallback=%s (%s)",
-                        request_id or "-",
-                        route_reason,
-                        preset,
-                        key,
-                        duration,
-                        RETRY_POLICY["transient_fallback"],
-                        log_content(err, 300),
-                    )
-                    # A timeout or disconnect can happen after a tool action has
-                    # already taken effect. Without tool-side idempotency, do not
-                    # attempt a second model by default.
-                    if RETRY_POLICY["transient_fallback"]:
-                        continue
-                    break
-                if err:
-                    log.error(
-                        "agent_result route=%s preset=%s model=%s result=%s duration=%.1fs (%s)",
-                        route_reason,
-                        preset,
-                        key,
-                        error_kind,
-                        duration,
-                        log_content(err, 600),
-                    )
-                else:
-                    exhausted.pop(key, None)
-                    transient.pop(key, None)
-                    log.info(
-                        "agent_result route=%s requested=%s used=%s model=%s result=success fallback=%s duration=%.1fs",
-                        route_reason,
-                        chosen_preset,
-                        preset,
-                        key,
-                        preset != chosen_preset,
-                        duration,
-                    )
-                break
+            if active_run.cancelled:
+                log.info(
+                    "Agent run aborted by sender (request=%s, admin=%s)",
+                    request_id or "-",
+                    admin_mode,
+                )
+                return
 
             if not err and configured_mode == "auto" and not model_override:
                 save_sender_ai_state(
@@ -3140,6 +3248,13 @@ class NostrAgentBridge(MembershipMixin):
                 )
             return
 
+        if is_single_word and first in ("abort", "/abort"):
+            if self._abort_active_run(sender_hex):
+                await self.send_reply(sender, t("abort.requested"), protocol)
+            else:
+                await self.send_reply(sender, t("abort.none_active"), protocol)
+            return
+
         if is_single_word and first == "/status":
             await self.send_reply(sender, await self._format_bridge_status(sender_hex), protocol)
             return
@@ -3158,6 +3273,7 @@ class NostrAgentBridge(MembershipMixin):
                     "• route <request> — show routing and fallback chain without calling a model",
                     "• model — show or change model mode",
                     "• new — start a new agent session",
+                    "• abort — cancel a currently running agent task",
                 ]
             )
             if ADMIN_ENABLED:

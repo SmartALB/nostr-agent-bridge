@@ -16,6 +16,11 @@ RestartSec=5
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
 
 [Install]
 WantedBy=default.target

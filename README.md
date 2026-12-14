@@ -291,6 +291,7 @@ or an enabled plugin trigger is sent directly to the configured agent backend.
 | `#<preset> <prompt>` | Owner & members | One-off inline model override for a single message (e.g. `#high …`) |
 | `ai <prompt>` / `ask <prompt>` | Owner | Optional explicit prefix to forward a prompt to the agent backend |
 | `cancel` / `abbruch` / `stop` | Owner & members | Cancel a pending 2FA confirmation |
+| `abort` | Owner & members | Terminate a currently running agent task |
 
 ### Plugins
 

@@ -56,5 +56,7 @@
   "status.plugins": "• Plugins: {count} enabled ({names})",
   "status.plugins_none": "• Plugins: 0 enabled",
   "status.members": "• Members: {count} registered",
-  "status.pending_2fa": "• Pending 2FA approvals: {count}"
+  "status.pending_2fa": "• Pending 2FA approvals: {count}",
+  "abort.requested": "🛑 Aborting the running task…",
+  "abort.none_active": "ℹ️ No active task is currently running."
 }

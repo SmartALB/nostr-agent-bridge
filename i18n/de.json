@@ -56,5 +56,7 @@
   "status.plugins": "• Plugins: {count} aktiv ({names})",
   "status.plugins_none": "• Plugins: 0 aktiv",
   "status.members": "• Mitglieder: {count} registriert",
-  "status.pending_2fa": "• Offene 2FA-Freigaben: {count}"
+  "status.pending_2fa": "• Offene 2FA-Freigaben: {count}",
+  "abort.requested": "🛑 Laufender Auftrag wird abgebrochen…",
+  "abort.none_active": "ℹ️ Derzeit läuft kein aktiver Auftrag."
 }

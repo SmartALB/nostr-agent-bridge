@@ -145,16 +145,28 @@ class MembershipMixin:
                                     or not self._member_can_admin(sender)):
                                 await self.send_reply(sender, "Permissions changed; action cancelled.", protocol)
                                 return
+                            active_run = self._register_active_run(key)
                             def run_scoped():
+                                if active_run.cancelled:
+                                    return "", None, "Aborted by user."
                                 latest = self._member(sender)
                                 if (not latest or latest["revision"] != pending["revision"]
                                         or pending["profile"] != self._member_profile(sender)
                                         or not self._member_can_admin(sender)):
                                     return "", None, "Member authorization changed; no action started."
-                                return r.run_command_backend_sync(
-                                    pending["task"], admin_mode=True, scoped=True,
-                                    request_id=pending["request_id"])
-                            response, _, error = await r.asyncio.to_thread(run_scoped)
+                                r._CURRENT_ACTIVE_RUN.handle = active_run
+                                try:
+                                    return r.run_command_backend_sync(
+                                        pending["task"], admin_mode=True, scoped=True,
+                                        request_id=pending["request_id"])
+                                finally:
+                                    r._CURRENT_ACTIVE_RUN.handle = None
+                            try:
+                                response, _, error = await r.asyncio.to_thread(run_scoped)
+                            finally:
+                                self._clear_active_run(key, active_run)
+                        if active_run.cancelled:
+                            return
                         await self.send_reply(sender, ("❌ " + error) if error else response, protocol)
                     else:
                         await self.handle_agent_prompt(
@@ -225,6 +237,12 @@ class MembershipMixin:
             self._queue_member_task(sender, task, protocol, request_id)
             await self.send_reply(sender, self._member_approval_message(sender,
                 f"🔐 Task: {task}\nSend a fresh code from YOUR authenticator, or cancel."), protocol)
+            return
+        if first in {"abort", "/abort"} and len(parts) == 1:
+            if self._abort_active_run(key):
+                await self.send_reply(sender, r.t("abort.requested"), protocol)
+            else:
+                await self.send_reply(sender, r.t("abort.none_active"), protocol)
             return
         if first in {"new", "/new", "reset", "/reset"} and len(parts) == 1:
             r.save_sender_ai_state(key, {"conversation_id": ""})

@@ -45,6 +45,8 @@ RESERVED_TRIGGERS = frozenset(
         "cancel",
         "abbruch",
         "stop",
+        "abort",
+        "/abort",
         "plugin",
         "/plugin",
         "plugins",

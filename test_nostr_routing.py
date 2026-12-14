@@ -824,6 +824,113 @@ class QuickWinsTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(max_active, 1)
 
+    async def test_abort_without_active_run_and_with_running_subprocess(self) -> None:
+        owner = _FakeSender("a" * 64)
+        bot = nostr_bot.NostrAgentBridge.__new__(nostr_bot.NostrAgentBridge)
+        bot.owner_pubkey = owner.to_hex()
+        bot._sender_locks = {}
+        bot._agent_semaphore = nostr_bot.asyncio.Semaphore(2)
+        bot._active_runs = {}
+        bot._pending_admin = {}
+        bot._pending_plugin = {}
+        bot._pending_plugin_mgmt = {}
+        bot.plugins = ()
+        bot.plugin_triggers = {}
+        bot._refresh_plugins = MagicMock()
+        bot.send_reply = AsyncMock()
+
+        # 1. No active run
+        await bot.handle_command(owner, "abort", "nip17", request_id="req-abort-idle")
+        self.assertIn("No active task", bot.send_reply.await_args.args[1])
+        bot.send_reply.reset_mock()
+
+        # 2. Active long-running subprocess gets killed promptly on abort
+        sleeper = Path(self.tmpdir.name) / "sleeper.py"
+        sleeper.write_text(
+            "#!/usr/bin/env python3\nimport sys, time\nsys.stdin.read()\ntime.sleep(30)\n",
+            encoding="utf-8",
+        )
+        sleeper.chmod(0o755)
+
+        started = time.monotonic()
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", self.state_file),
+            patch.object(nostr_bot, "AGENT_BACKEND", "command"),
+            patch.object(nostr_bot, "AGENT_COMMAND", str(sleeper)),
+            patch.object(nostr_bot, "AGENT_WORKDIR", self.tmpdir.name),
+            patch.object(nostr_bot, "ACK_DELAY_SECONDS", 5.0),
+        ):
+            run_task = nostr_bot.asyncio.create_task(
+                bot.handle_agent_prompt(owner, "long task", "nip17", request_id="req-long")
+            )
+            # Wait briefly until the active run is registered and subprocess started.
+            for _ in range(50):
+                if owner.to_hex() in bot._active_runs and bot._active_runs[owner.to_hex()]._pid is not None:
+                    break
+                await nostr_bot.asyncio.sleep(0.02)
+            self.assertIn(owner.to_hex(), bot._active_runs)
+            await bot.handle_command(owner, "/abort", "nip17", request_id="req-abort-now")
+            await run_task
+
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 5.0)
+        self.assertNotIn(owner.to_hex(), bot._active_runs)
+        replies = [call.args[1] for call in bot.send_reply.await_args_list]
+        self.assertTrue(any("Aborting" in r for r in replies), replies)
+        self.assertFalse(any("Agent error" in r for r in replies), replies)
+
+    async def test_ack_delay_suppresses_fast_ack_and_sends_slow_ack(self) -> None:
+        owner = _FakeSender("a" * 64)
+        bot = nostr_bot.NostrAgentBridge.__new__(nostr_bot.NostrAgentBridge)
+        bot.owner_pubkey = owner.to_hex()
+        bot._sender_locks = {}
+        bot._agent_semaphore = nostr_bot.asyncio.Semaphore(2)
+        bot._active_runs = {}
+        bot.send_reply = AsyncMock()
+
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", self.state_file),
+            patch.object(nostr_bot, "ACK_DELAY_SECONDS", 0.3),
+            patch.object(nostr_bot, "run_agent_sync", return_value=("fast answer", None, None)),
+        ):
+            await bot.handle_agent_prompt(owner, "quick", "nip17")
+        fast_replies = [call.args[1] for call in bot.send_reply.await_args_list]
+        self.assertEqual(len(fast_replies), 1)
+        self.assertIn("fast answer", fast_replies[0])
+        self.assertFalse(any("One moment" in r for r in fast_replies))
+
+        bot.send_reply.reset_mock()
+
+        def slow_reply(prompt, conv_id, **kwargs):
+            time.sleep(0.15)
+            return "slow answer", None, None
+
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", self.state_file),
+            patch.object(nostr_bot, "ACK_DELAY_SECONDS", 0.04),
+            patch.object(nostr_bot, "run_agent_sync", side_effect=slow_reply),
+        ):
+            await bot.handle_agent_prompt(owner, "slow", "nip17")
+        slow_replies = [call.args[1] for call in bot.send_reply.await_args_list]
+        self.assertEqual(len(slow_replies), 2)
+        self.assertIn("One moment", slow_replies[0])
+        self.assertIn("slow answer", slow_replies[1])
+
+    def test_systemd_unit_contains_hardening_directives(self) -> None:
+        unit_text = (Path(__file__).resolve().parent / "systemd" / "nostr-agent-bridge.service").read_text(
+            encoding="utf-8"
+        )
+        for directive in (
+            "NoNewPrivileges=yes",
+            "PrivateTmp=yes",
+            "RestrictSUIDSGID=yes",
+            "LockPersonality=yes",
+            "ProtectKernelTunables=yes",
+            "ProtectKernelModules=yes",
+            "ProtectControlGroups=yes",
+        ):
+            self.assertIn(directive, unit_text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
