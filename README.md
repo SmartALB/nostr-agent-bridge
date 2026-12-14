@@ -458,7 +458,10 @@ Bundled reference plugins live under [`plugins/`](plugins/):
 - [`plugins/inbox-note/`](plugins/inbox-note/) — idempotent Markdown inbox
   capture with `request_id` deduplication;
 - [`plugins/service-toggle/`](plugins/service-toggle/) — TOTP-gated,
-  allowlisted `systemctl --user` service controller.
+  allowlisted `systemctl --user` service controller;
+- [`plugins/tor-status/`](plugins/tor-status/) — read-only local Tor daemon
+  status, circuits, streams (with `.onion` redaction), and relay peers via
+  `ControlPort` (`SAFECOOKIE`/cookie auth, stdlib-only).
 
 See [`plugins/README.md`](plugins/README.md) for the protocol, security model,
 and example `plugins.json`.

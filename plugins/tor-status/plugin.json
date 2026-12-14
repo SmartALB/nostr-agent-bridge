@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "name": "tor-status",
+  "description": "Inspect local Tor daemon status, circuits, streams, and relay connections (read-only)",
+  "executable": "tor_status.py",
+  "triggers": ["tor", "/tor"],
+  "requires_totp": false,
+  "timeout_seconds": 10,
+  "commands": [
+    {
+      "usage": "{trigger} [status]",
+      "description": "Show Tor version, bootstrap progress, uptime, traffic, and connection counts"
+    },
+    {
+      "usage": "{trigger} circuits",
+      "description": "List active built Tor circuits with purpose and hops"
+    },
+    {
+      "usage": "{trigger} streams",
+      "description": "List open Tor streams (onion addresses redacted)"
+    },
+    {
+      "usage": "{trigger} peers",
+      "description": "List active Tor relay/guard connections"
+    },
+    {
+      "usage": "{trigger} help",
+      "description": "Show plugin help"
+    }
+  ]
+}
