@@ -735,6 +735,155 @@ class PluginCommandsListingTests(unittest.IsolatedAsyncioTestCase):
             reply_missing = bot.send_reply.call_args_list[-1].args[1]
             self.assertIn("nonexistent", reply_missing)
 
+    def test_extract_need_plugin_and_format_context(self) -> None:
+        cleaned, req = nostr_bot.extract_need_plugin("Checking miner.\n[[NEED_PLUGIN: Bitaxe status]]")
+        self.assertEqual(cleaned, "Checking miner.")
+        self.assertEqual(req, ("bitaxe", "status"))
+
+        cleaned2, req2 = nostr_bot.extract_need_plugin("Just plain text")
+        self.assertEqual(cleaned2, "Just plain text")
+        self.assertIsNone(req2)
+
+        self.assertEqual(nostr_bot.format_plugins_for_agent_context(()), "")
+        spec = plugin_runner.PluginSpec(
+            name="bitaxe",
+            triggers=("bitaxe", "/bitaxe"),
+            command=("/bin/true",),
+            totp_subcommands=("restart",),
+            commands=(
+                plugin_runner.PluginCommandSpec("{trigger} [status]", "Show live stats"),
+                plugin_runner.PluginCommandSpec("{trigger} restart", "Restart miner", True),
+            ),
+        )
+        ctx = nostr_bot.format_plugins_for_agent_context((spec,))
+        self.assertIn("[[NEED_PLUGIN:", ctx)
+        self.assertIn("bitaxe [status]", ctx)
+        self.assertIn("bitaxe restart", ctx)
+        self.assertIn("[2FA]", ctx)
+
+    async def test_agent_need_plugin_executes_non_totp_and_gates_totp(self) -> None:
+        state_file = self.root / "state.json"
+        state_file.write_text("{}", encoding="utf-8")
+        echo_plugin = self.root / "echo_plug.py"
+        echo_plugin.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "req = json.loads(sys.stdin.read())\n"
+            "print(json.dumps({'response': f\"plugin:{req['trigger']}:{req['args']}:{req['request_id']}\"}))\n",
+            encoding="utf-8",
+        )
+        echo_plugin.chmod(0o755)
+        spec = plugin_runner.PluginSpec(
+            name="bitaxe",
+            triggers=("bitaxe", "/bitaxe"),
+            command=(str(echo_plugin),),
+            totp_subcommands=("restart",),
+        )
+
+        bot = nostr_bot.NostrAgentBridge.__new__(nostr_bot.NostrAgentBridge)
+        owner = self.owner_keys.public_key()
+        bot.owner_pubkey = owner.to_hex()
+        bot.plugins = (spec,)
+        bot.plugin_triggers = {"bitaxe": spec, "/bitaxe": spec}
+        bot._sender_locks = {}
+        bot._agent_semaphore = nostr_bot.asyncio.Semaphore(2)
+        bot._active_runs = {}
+        bot._pending_plugin = {}
+        bot._pending_admin = {}
+        bot._pending_plugin_mgmt = {}
+        bot.send_reply = AsyncMock()
+
+        # 1) Non-TOTP plugin invocation via NEED_PLUGIN executes directly
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", state_file),
+            patch.object(nostr_bot, "ACK_DELAY_SECONDS", 5.0),
+            patch.object(nostr_bot, "AGENT_PLUGIN_TOOLS", True),
+            patch.object(
+                nostr_bot,
+                "run_agent_sync",
+                return_value=("Checking miner.\n[[NEED_PLUGIN: bitaxe status]]", None, None),
+            ),
+        ):
+            await bot.handle_agent_prompt(owner, "how is my miner?", "nip17", request_id="req-plug-1")
+        reply = bot.send_reply.await_args.args[1]
+        self.assertIn("Checking miner.", reply)
+        self.assertIn("plugin:bitaxe:status:req-plug-1", reply)
+        self.assertNotIn("NEED_PLUGIN", reply)
+
+        # 2) TOTP-protected subcommand via NEED_PLUGIN queues 2FA without executing
+        bot.send_reply.reset_mock()
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", state_file),
+            patch.object(nostr_bot, "ACK_DELAY_SECONDS", 5.0),
+            patch.object(nostr_bot, "AGENT_PLUGIN_TOOLS", True),
+            patch.dict(os.environ, {"NOSTR_ADMIN_TOTP_SECRET": "JBSWY3DPEHPK3PXP"}, clear=False),
+            patch.object(
+                nostr_bot,
+                "run_agent_sync",
+                return_value=("Ready to restart.\n[[NEED_PLUGIN: bitaxe restart]]", None, None),
+            ),
+        ):
+            await bot.handle_agent_prompt(owner, "restart my miner", "nip17", request_id="req-plug-2")
+        self.assertIn(owner.to_hex(), bot._pending_plugin)
+        reply2 = bot.send_reply.await_args.args[1]
+        self.assertIn("2FA", reply2)
+        self.assertNotIn("plugin:bitaxe:restart", reply2)
+
+        # 3) Chat-only member is denied TOTP plugin via NEED_PLUGIN
+        chat_member = nostr_bot.ns.Keys.generate().public_key()
+        bot._member = lambda s: {"role": "chat", "revision": "1", "enrolled": False}
+        bot._member_can_admin = lambda s: False
+        bot._member_profile = lambda s: "chat"
+        bot.send_reply.reset_mock()
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", state_file),
+            patch.object(nostr_bot, "ACK_DELAY_SECONDS", 5.0),
+            patch.object(nostr_bot, "AGENT_PLUGIN_TOOLS", True),
+            patch.object(
+                nostr_bot,
+                "run_agent_sync",
+                return_value=("Trying restart.\n[[NEED_PLUGIN: bitaxe restart]]", None, None),
+            ),
+        ):
+            await bot.handle_agent_prompt(chat_member, "restart miner", "nip17", request_id="req-plug-3")
+        reply3 = bot.send_reply.await_args.args[1]
+        self.assertIn("🔒", reply3)
+        self.assertNotIn("plugin:bitaxe:restart", reply3)
+
+        # 4) Unknown plugin and disabled flag fail closed
+        bot.send_reply.reset_mock()
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", state_file),
+            patch.object(nostr_bot, "ACK_DELAY_SECONDS", 5.0),
+            patch.object(nostr_bot, "AGENT_PLUGIN_TOOLS", True),
+            patch.object(
+                nostr_bot,
+                "run_agent_sync",
+                return_value=("Hello.\n[[NEED_PLUGIN: unknown_tool do]]", None, None),
+            ),
+        ):
+            await bot.handle_agent_prompt(owner, "do unknown", "nip17", request_id="req-plug-4")
+        reply4 = bot.send_reply.await_args.args[1]
+        self.assertIn("Hello.", reply4)
+        self.assertNotIn("NEED_PLUGIN", reply4)
+        self.assertNotIn("plugin:", reply4)
+
+        bot.send_reply.reset_mock()
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", state_file),
+            patch.object(nostr_bot, "ACK_DELAY_SECONDS", 5.0),
+            patch.object(nostr_bot, "AGENT_PLUGIN_TOOLS", False),
+            patch.object(
+                nostr_bot,
+                "run_agent_sync",
+                return_value=("Plain.\n[[NEED_PLUGIN: bitaxe status]]", None, None),
+            ),
+        ):
+            await bot.handle_agent_prompt(owner, "status", "nip17", request_id="req-plug-5")
+        reply5 = bot.send_reply.await_args.args[1]
+        self.assertIn("Plain.", reply5)
+        self.assertNotIn("plugin:bitaxe:status", reply5)
+
 
 if __name__ == "__main__":
     unittest.main()

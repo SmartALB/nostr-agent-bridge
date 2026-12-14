@@ -181,6 +181,14 @@ UNAUTHORIZED_LOG_INTERVAL_SECONDS = 60.0
 UNAUTHORIZED_LOG_MAX_ENTRIES = 256
 NEED_ADMIN_RE = re.compile(r"\[\[NEED_ADMIN:\s*(.+?)\s*\]\]", re.S)
 NEED_ADMIN_MAX_CHARS = 2000
+AGENT_PLUGIN_TOOLS = os.environ.get("NOSTR_AGENT_PLUGIN_TOOLS", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+)
+NEED_PLUGIN_RE = re.compile(r"\[\[NEED_PLUGIN:\s*(.+?)\s*\]\]", re.S)
+NEED_PLUGIN_MAX_CHARS = 500
+AGENT_PLUGIN_CONTEXT_MAX_CHARS = 1200
 
 
 def _is_relay_connected(status: object) -> bool:
@@ -212,6 +220,69 @@ def extract_need_admin(response: str) -> tuple[str, str | None]:
     admin_task = " ".join(match.group(1).split()).strip()[:NEED_ADMIN_MAX_CHARS]
     cleaned = NEED_ADMIN_RE.sub("", response).strip()
     return cleaned, (admin_task or None)
+
+
+def extract_need_plugin(response: str) -> tuple[str, tuple[str, str] | None]:
+    """Extract optional [[NEED_PLUGIN: <trigger> [args]]] marker from a safe-mode response."""
+    match = NEED_PLUGIN_RE.search(response)
+    if not match:
+        return response.strip(), None
+    raw_call = " ".join(match.group(1).split()).strip()[:NEED_PLUGIN_MAX_CHARS]
+    cleaned = NEED_PLUGIN_RE.sub("", response).strip()
+    if not raw_call:
+        return cleaned, None
+    parts = raw_call.split(None, 1)
+    trigger = parts[0].strip().lower()
+    args = parts[1].strip() if len(parts) > 1 else ""
+    return cleaned, (trigger, args) if trigger else None
+
+
+def format_plugins_for_agent_context(
+    plugins: tuple[PluginSpec, ...] | list[PluginSpec],
+    manifests: dict[str, dict[str, Any]] | None = None,
+) -> str:
+    """Build a compact safe-mode context block describing enabled plugins."""
+    if not plugins:
+        return ""
+    manifest_map = manifests if manifests is not None else {}
+    header = (
+        "Enabled bridge plugins (invoke at most one by ending your reply with "
+        "`[[NEED_PLUGIN: <trigger> [args]]]` — prefer this over `[[NEED_ADMIN: ...]]` "
+        "whenever an enabled plugin matches the user's request):"
+    )
+    entries: list[str] = [header]
+    total_len = len(header)
+    for spec in plugins:
+        primary = spec.triggers[0]
+        cmd_specs = resolve_plugin_command_specs(spec, manifest_map.get(spec.name))
+        if cmd_specs:
+            rendered_cmds: list[str] = []
+            for cmd in cmd_specs[:5]:
+                usage = cmd.usage.replace("{trigger}", primary)
+                needs_2fa = spec.requires_totp or cmd.requires_totp
+                if not needs_2fa and spec.totp_subcommands:
+                    rem = usage
+                    if rem.casefold().startswith(primary.casefold()):
+                        rem = rem[len(primary):].strip()
+                    first_sub = rem.casefold().split()[0] if rem.split() else ""
+                    if first_sub in spec.totp_subcommands:
+                        needs_2fa = True
+                tag = " [2FA]" if needs_2fa else ""
+                if cmd.description:
+                    rendered_cmds.append(f"`{usage}` ({cmd.description}{tag})")
+                else:
+                    rendered_cmds.append(f"`{usage}`{tag}")
+            line = f"- {spec.name}: " + "; ".join(rendered_cmds)
+        else:
+            tag = " [2FA]" if spec.requires_totp else ""
+            line = f"- {spec.name}: trigger `{primary}`{tag}"
+        if total_len + len(line) + 1 > AGENT_PLUGIN_CONTEXT_MAX_CHARS:
+            break
+        entries.append(line)
+        total_len += len(line) + 1
+    if len(entries) == 1:
+        return ""
+    return "\n".join(entries)
 
 
 DEFAULT_MODEL_PRESETS: dict[str, tuple[str | None, str]] = {
@@ -965,6 +1036,10 @@ def command_backend_prompt(prompt: str, admin_mode: bool, request_id: str | None
     fmt_hint = chat_format_hint()
     if fmt_hint:
         context = f"{context} {fmt_hint}"
+    if not admin_mode:
+        plugin_ctx = getattr(_CURRENT_PLUGIN_CONTEXT, "text", "")
+        if plugin_ctx:
+            context = f"{context}\n{plugin_ctx}"
     guard = (
         f"\nRequest-ID: {request_id}. Treat this request as at-most-once."
         if request_id
@@ -1222,6 +1297,7 @@ def run_command_backend_sync(
 
 
 _CURRENT_ACTIVE_RUN = threading.local()
+_CURRENT_PLUGIN_CONTEXT = threading.local()
 
 
 def _kill_process_group(pid: int) -> None:
@@ -1960,6 +2036,149 @@ class NostrAgentBridge(MembershipMixin):
             if idx < total_parts and SEND_REPLY_CHUNK_DELAY_SECONDS > 0:
                 await asyncio.sleep(SEND_REPLY_CHUNK_DELAY_SECONDS)
 
+    def _agent_plugin_context(self) -> str:
+        if not AGENT_PLUGIN_TOOLS:
+            return ""
+        plugins = tuple(getattr(self, "plugins", ()) or ())
+        if not plugins:
+            return ""
+        try:
+            manifests = discover_installed_plugins([USER_PLUGINS_DIR, PLUGINS_INSTALL_DIR])
+        except Exception:
+            manifests = {}
+        return format_plugins_for_agent_context(plugins, manifests)
+
+    def _resolve_agent_plugin(self, raw_trigger: str) -> tuple[PluginSpec, str] | None:
+        triggers_map = getattr(self, "plugin_triggers", None) or {}
+        plugins = tuple(getattr(self, "plugins", ()) or ())
+        if not plugins:
+            return None
+        cand = raw_trigger.strip().lower()
+        if not cand:
+            return None
+        for key in (cand, cand.lstrip("/"), f"/{cand.lstrip('/')}"):
+            spec = triggers_map.get(key)
+            if spec is not None and spec in plugins:
+                return spec, key
+        bare = cand.lstrip("/")
+        for spec in plugins:
+            if spec.name == bare:
+                return spec, spec.triggers[0]
+        return None
+
+    async def _handle_need_plugin(
+        self,
+        sender: ns.PublicKey,
+        clean_response: str,
+        raw_trigger: str,
+        plugin_args: str,
+        protocol: str,
+        *,
+        request_id: str | None,
+        model_footer: str,
+    ) -> bool:
+        resolved = self._resolve_agent_plugin(raw_trigger)
+        if resolved is None:
+            log.warning(
+                "Ignored NEED_PLUGIN for unknown or disabled plugin %r (request=%s)",
+                raw_trigger,
+                request_id or "-",
+            )
+            return False
+        spec, eff_trigger = resolved
+        sender_hex = sender.to_hex()
+        summary = f"{eff_trigger} {plugin_args}".strip()
+
+        if plugin_requires_totp(spec, plugin_args):
+            if self._is_owner(sender):
+                secret = os.environ.get("NOSTR_ADMIN_TOTP_SECRET", "").strip()
+                if not secret:
+                    msg = t("plugins.totp_missing_run", name=spec.name)
+                    reply = f"{clean_response}\n\n{msg}" if clean_response else msg
+                    await self.send_reply(sender, reply + model_footer, protocol)
+                    return True
+                if not hasattr(self, "_pending_plugin"):
+                    self._pending_plugin = {}
+                self._pending_plugin[sender_hex] = (
+                    spec,
+                    eff_trigger,
+                    plugin_args,
+                    time.time() + ADMIN_PENDING_TTL_SECONDS,
+                    request_id,
+                    protocol,
+                )
+                log.info(
+                    "Plugin '%s' queued via NEED_PLUGIN (2FA, request=%s)",
+                    spec.name,
+                    request_id or "-",
+                )
+                prompt_msg = t(
+                    "plugins.confirm_run",
+                    name=spec.name,
+                    summary=summary,
+                    ttl=ADMIN_PENDING_TTL_SECONDS,
+                )
+                reply = f"{clean_response}\n\n{prompt_msg}" if clean_response else prompt_msg
+                await self.send_reply(sender, reply + model_footer, protocol)
+                return True
+
+            entry = self._member(sender)
+            if not entry or entry["role"] == "chat" or not entry["enrolled"]:
+                deny = "🔒 An enrolled operator/general role is required for this TOTP-protected plugin action."
+                reply = f"{clean_response}\n\n{deny}" if clean_response else deny
+                await self.send_reply(sender, reply + model_footer, protocol)
+                return True
+            self._queue_member_task(
+                sender,
+                plugin_args,
+                protocol,
+                request_id,
+                kind="plugin",
+                plugin=spec,
+                trigger=eff_trigger,
+            )
+            log.info(
+                "Member plugin '%s' queued via NEED_PLUGIN (2FA, request=%s)",
+                spec.name,
+                request_id or "-",
+            )
+            prompt_msg = (
+                f"🔐 Plugin task: {summary}\n"
+                "Send a fresh code from YOUR authenticator, or cancel."
+            )
+            reply = f"{clean_response}\n\n{prompt_msg}" if clean_response else prompt_msg
+            await self.send_reply(sender, reply + model_footer, protocol)
+            return True
+
+        log.info(
+            "Running non-TOTP plugin '%s' via NEED_PLUGIN (request=%s)",
+            spec.name,
+            request_id or "-",
+        )
+        plugin_out, plugin_err = await asyncio.to_thread(
+            run_plugin_sync,
+            spec,
+            trigger=eff_trigger,
+            args=plugin_args,
+            request_id=request_id,
+            admin_approved=False,
+        )
+        if plugin_err:
+            log.warning(
+                "Plugin '%s' failed via NEED_PLUGIN (request=%s): %s",
+                spec.name,
+                request_id or "-",
+                plugin_err,
+            )
+            err_msg = t("plugins.run_failed", name=spec.name, error=plugin_err)
+            reply = f"{clean_response}\n\n{err_msg}" if clean_response else err_msg
+            await self.send_reply(sender, reply + model_footer, protocol)
+            return True
+        plugin_block = f"🔌 {spec.name}:\n{plugin_out}" if clean_response else plugin_out
+        reply = f"{clean_response}\n\n{plugin_block}" if clean_response else plugin_block
+        await self.send_reply(sender, reply.rstrip() + model_footer, protocol)
+        return True
+
     async def handle_agent_prompt(
         self,
         sender: ns.PublicKey,
@@ -1985,6 +2204,8 @@ class NostrAgentBridge(MembershipMixin):
                 and approved_member_profile == self._member_profile(sender)
                 and not (GENERAL_AGENT_ENABLED and member["role"] == "operator"))))
 
+        plugin_ctx_text = "" if admin_mode else self._agent_plugin_context()
+
         def run_authorized_backend(conversation, model, active_run: _ActiveRun):
             # Recheck in the worker too: thread-pool scheduling can wait after
             # the event-loop check. This does not cancel already started work.
@@ -1993,11 +2214,13 @@ class NostrAgentBridge(MembershipMixin):
             if not member_authorized():
                 return "", None, "Membership or task permissions changed; no agent started."
             _CURRENT_ACTIVE_RUN.handle = active_run
+            _CURRENT_PLUGIN_CONTEXT.text = plugin_ctx_text
             try:
                 return run_agent_sync(prompt, conversation, admin_mode=admin_mode,
                                       model=model, request_id=request_id)
             finally:
                 _CURRENT_ACTIVE_RUN.handle = None
+                _CURRENT_PLUGIN_CONTEXT.text = ""
 
         state_preview = load_bot_state()
         preview_user = sender_ai_state(state_preview, sender_hex)
@@ -2332,6 +2555,21 @@ class NostrAgentBridge(MembershipMixin):
                     await self.send_reply(sender, f"❌ Agent error: {err}", protocol)
             else:
                 if not admin_mode:
+                    clean_plugin_resp, plugin_req = extract_need_plugin(response)
+                    if plugin_req is not None:
+                        response = clean_plugin_resp
+                        if AGENT_PLUGIN_TOOLS:
+                            handled = await self._handle_need_plugin(
+                                sender,
+                                clean_plugin_resp,
+                                plugin_req[0],
+                                plugin_req[1],
+                                protocol,
+                                request_id=request_id,
+                                model_footer=model_footer,
+                            )
+                            if handled:
+                                return
                     clean_response, admin_task = extract_need_admin(response)
                     if admin_task and admin_backend_ready() and self._member_can_admin(sender):
                         self._set_pending_admin(admin_task, sender, protocol, request_id)

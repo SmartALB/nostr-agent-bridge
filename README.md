@@ -446,7 +446,10 @@ The bridge supports **strict opt-in subprocess plugins** configured in
 `~/.config/nostr-agent-bridge/plugins.json`. Plugins use the same
 JSON-over-stdin protocol as the generic backend, run without a shell or access
 to Nostr/TOTP secrets, and can optionally require a 6-digit TOTP code
-(`"requires_totp": true`).
+(`"requires_totp": true`). Enabled plugins are also exposed to the safe-mode
+agent (controlled by `NOSTR_AGENT_PLUGIN_TOOLS=1`), so natural-language
+requests can trigger non-TOTP plugins or queue TOTP-protected plugin actions
+via `[[NEED_PLUGIN: <trigger> [args]]]`.
 
 Bundled reference plugins live under [`plugins/`](plugins/):
 
