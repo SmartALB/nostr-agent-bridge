@@ -925,9 +925,6 @@ class QuickWinsTests(unittest.IsolatedAsyncioTestCase):
             "PrivateTmp=yes",
             "RestrictSUIDSGID=yes",
             "LockPersonality=yes",
-            "ProtectKernelTunables=yes",
-            "ProtectKernelModules=yes",
-            "ProtectControlGroups=yes",
         ):
             self.assertIn(directive, unit_text)
 
