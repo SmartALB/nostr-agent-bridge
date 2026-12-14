@@ -283,6 +283,7 @@ or an enabled plugin trigger is sent directly to the configured agent backend.
 | Command | Who | Description |
 | --- | --- | --- |
 | `help` / `hilfe` / `?` | Owner & members | Show available commands (and role info for members) |
+| `/status` | Owner | Show bridge health (uptime, relays, backend, cooldowns, plugins, members) |
 | `new` / `reset` | Owner & members | Start a new agent session (clears conversation context) |
 | `model` / `modell` | Owner & members | Show current model mode and presets |
 | `model <mode>` | Owner & members | Switch model mode (`auto`, `fast`, `low`, `medium`, `high`, `fallback_a`, `fallback_b`, `default`, or a model ID) |

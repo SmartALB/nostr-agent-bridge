@@ -246,11 +246,12 @@ class MembershipTests(unittest.IsolatedAsyncioTestCase):
             run.assert_not_called()
         self.assertFalse(self.bot._pending_member)
         with patch.object(bot_module, "run_agent_sync") as run:
-            await self.bot._agent_lock.acquire()
+            sender_lock = self.bot._get_sender_lock(self.chat.to_hex())
+            await sender_lock.acquire()
             waiting = asyncio.create_task(self.bot.handle_agent_prompt(self.chat, "queued chat", "nip17"))
             await asyncio.sleep(0)
             self.store.change("remove", self.chat.to_hex())
-            self.bot._agent_lock.release()
+            sender_lock.release()
             await waiting
             run.assert_not_called()
 

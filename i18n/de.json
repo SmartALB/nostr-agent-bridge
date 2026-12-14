@@ -42,5 +42,19 @@
   "plugins.mgmt_cancelled": "❎ Vorgemerkte Plugin-Änderung ({action} {name}) abgebrochen.",
   "plugins.run_cancelled": "❎ Vorgemerkte Plugin-Aktion ({name}) abgebrochen.",
   "plugins.mgmt_failed": "❌ Plugin {action} fehlgeschlagen: {error}",
-  "plugins.run_failed": "❌ Plugin ({name}): {error}"
+  "plugins.run_failed": "❌ Plugin ({name}): {error}",
+  "status.header": "📊 {bot_name} Status",
+  "status.uptime": "• Laufzeit: {uptime}",
+  "status.relays": "• Relays: {connected}/{total} verbunden",
+  "status.relays_offline": "• Offline-Relays: {relays}",
+  "status.relays_unavailable": "• Relays: {total} konfiguriert (Live-Status nicht verfügbar)",
+  "status.backend": "• Backend: {backend} (Modellmodus: {mode})",
+  "status.admin_enabled": "• Admin-2FA: aktiv ({profile})",
+  "status.admin_disabled": "• Admin-2FA: deaktiviert",
+  "status.cooldowns": "• Modell-Cooldowns: {details}",
+  "status.cooldowns_none": "• Modell-Cooldowns: keine",
+  "status.plugins": "• Plugins: {count} aktiv ({names})",
+  "status.plugins_none": "• Plugins: 0 aktiv",
+  "status.members": "• Mitglieder: {count} registriert",
+  "status.pending_2fa": "• Offene 2FA-Freigaben: {count}"
 }

@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import json
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import nostr_bot
 from nostr_bot import (
@@ -609,6 +611,218 @@ class _FakeSender:
 
     def to_bech32(self) -> str:
         return "npub1testsender"
+
+
+class QuickWinsTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.tmpdir = TemporaryDirectory()
+        self.state_file = Path(self.tmpdir.name) / "state.json"
+        self.state_file.write_text("{}", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def test_chunk_text_single_and_numbered_multi_chunks(self) -> None:
+        self.assertEqual(nostr_bot.chunk_text("hello", limit=50), ["hello"])
+        self.assertEqual(nostr_bot.chunk_text("   ", limit=50), ["(Empty response)"])
+
+        long_text = " ".join(f"word{i}" for i in range(40))
+        chunks = nostr_bot.chunk_text(long_text, limit=60)
+        self.assertGreater(len(chunks), 1)
+        total = len(chunks)
+        for idx, chunk in enumerate(chunks, 1):
+            self.assertLessEqual(len(chunk), 60)
+            self.assertTrue(chunk.startswith(f"[{idx}/{total}]\n"), chunk)
+
+        unnumbered = nostr_bot.chunk_text(long_text, limit=60, numbered=False)
+        self.assertFalse(unnumbered[0].startswith("[1/"))
+
+    async def test_send_reply_retries_and_preserves_event_identity(self) -> None:
+        bot = nostr_bot.NostrAgentBridge.__new__(nostr_bot.NostrAgentBridge)
+        bot.keys = nostr_bot.ns.Keys.generate()
+        bot.bot_pk = bot.keys.public_key()
+        recipient = nostr_bot.ns.Keys.generate().public_key()
+
+        class _SendOut:
+            def __init__(self, success: list[str]) -> None:
+                self.success = success
+
+        seen_events: list[object] = []
+
+        async def flaky_send(event, ok_timeout=None):
+            seen_events.append(event)
+            if len(seen_events) == 1:
+                return _SendOut([])
+            if len(seen_events) == 2:
+                raise RuntimeError("transient relay drop")
+            return _SendOut(["wss://nos.lol"])
+
+        bot.client = MagicMock()
+        bot.client.send_event = AsyncMock(side_effect=flaky_send)
+
+        with (
+            patch.object(nostr_bot, "SEND_REPLY_MAX_ATTEMPTS", 3),
+            patch.object(nostr_bot, "SEND_REPLY_RETRY_DELAYS", (0.0, 0.0)),
+            patch.object(nostr_bot, "SEND_REPLY_CHUNK_DELAY_SECONDS", 0.0),
+        ):
+            await bot.send_reply(recipient, "short reply", "nip17")
+
+        self.assertEqual(len(seen_events), 3)
+        # Same wrapped event reused across retries to avoid duplicate rumors.
+        self.assertIs(seen_events[0], seen_events[1])
+        self.assertIs(seen_events[1], seen_events[2])
+
+    async def test_send_reply_stops_cleanly_after_max_attempts(self) -> None:
+        bot = nostr_bot.NostrAgentBridge.__new__(nostr_bot.NostrAgentBridge)
+        bot.keys = nostr_bot.ns.Keys.generate()
+        bot.bot_pk = bot.keys.public_key()
+        recipient = nostr_bot.ns.Keys.generate().public_key()
+
+        class _SendOut:
+            success: list[str] = []
+
+        bot.client = MagicMock()
+        bot.client.send_event = AsyncMock(return_value=_SendOut())
+
+        with (
+            patch.object(nostr_bot, "SEND_REPLY_MAX_ATTEMPTS", 2),
+            patch.object(nostr_bot, "SEND_REPLY_RETRY_DELAYS", (0.0,)),
+            patch.object(nostr_bot, "SEND_REPLY_CHUNK_DELAY_SECONDS", 0.0),
+        ):
+            await bot.send_reply(recipient, "will fail", "nip17")
+
+        self.assertEqual(bot.client.send_event.await_count, 2)
+
+    async def test_owner_status_command_reports_health_and_cooldowns(self) -> None:
+        owner = _FakeSender("a" * 64)
+        bot = nostr_bot.NostrAgentBridge.__new__(nostr_bot.NostrAgentBridge)
+        bot.bot_name = "Test Bridge"
+        bot.owner_pubkey = owner.to_hex()
+        bot.started_at = int(time.time()) - 3725
+        bot.relays = ["wss://nos.lol", "wss://relay.damus.io"]
+        bot.plugins = (
+            nostr_bot.PluginSpec(
+                name="bitaxe",
+                triggers=("!bitaxe",),
+                command=("/bin/true",),
+            ),
+        )
+        bot.plugin_triggers = {}
+        bot._pending_admin = {owner.to_hex(): ("task", time.time() + 60, "req-1", "nip17")}
+        bot._pending_plugin = {}
+        bot._pending_plugin_mgmt = {}
+        bot._pending_member = {}
+        bot._refresh_plugins = MagicMock()
+        bot.send_reply = AsyncMock()
+
+        class _Relay:
+            def __init__(self, status: str) -> None:
+                self._status = status
+
+            def status(self) -> str:
+                return self._status
+
+        bot.client = MagicMock()
+        bot.client.relays = AsyncMock(
+            return_value={
+                "wss://nos.lol": _Relay("RelayStatus.CONNECTED"),
+                "wss://relay.damus.io": _Relay("RelayStatus.DISCONNECTED"),
+            }
+        )
+
+        future_ts = time.time() + 1800
+        self.state_file.write_text(
+            json.dumps(
+                {
+                    "exhausted_models": {"example-fast": future_ts},
+                    "senders": {owner.to_hex(): {"model_mode": "auto"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        fake_store = MagicMock()
+        fake_store.list_public.return_value = [{"key": "b" * 64, "role": "chat"}]
+
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", self.state_file),
+            patch.object(bot, "_user_store", return_value=fake_store),
+        ):
+            await bot.handle_command(owner, "/status", "nip17", request_id="req-status")
+
+        bot.send_reply.assert_awaited_once()
+        reply = bot.send_reply.await_args.args[1]
+        self.assertIn("Test Bridge", reply)
+        self.assertIn("1/2", reply)
+        self.assertIn("wss://relay.damus.io", reply)
+        self.assertIn("example-fast", reply)
+        self.assertIn("bitaxe", reply)
+        self.assertIn("1", reply)
+
+    async def test_per_sender_lock_allows_parallel_senders_and_serializes_same_sender(self) -> None:
+        sender_a = _FakeSender("a" * 64)
+        sender_b = _FakeSender("b" * 64)
+        bot = nostr_bot.NostrAgentBridge.__new__(nostr_bot.NostrAgentBridge)
+        bot.owner_pubkey = sender_a.to_hex()
+        bot._sender_locks = {}
+        bot._agent_semaphore = nostr_bot.asyncio.Semaphore(2)
+        bot.send_reply = AsyncMock()
+        bot._member = MagicMock(return_value={"role": "chat", "revision": "1", "enrolled": False})
+        bot._member_can_admin = MagicMock(return_value=False)
+        bot._member_profile = MagicMock(return_value="chat")
+
+        active = 0
+        max_active = 0
+        both_started = nostr_bot.threading.Event()
+        started_count = 0
+        lock = nostr_bot.threading.Lock()
+
+        def slow_agent(prompt, conv_id, **kwargs):
+            nonlocal active, max_active, started_count
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+                started_count += 1
+                if started_count >= 2:
+                    both_started.set()
+            both_started.wait(timeout=0.5)
+            time.sleep(0.05)
+            with lock:
+                active -= 1
+            return f"ok:{prompt}", None, None
+
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", self.state_file),
+            patch.object(nostr_bot, "run_agent_sync", side_effect=slow_agent),
+        ):
+            await nostr_bot.asyncio.gather(
+                bot.handle_agent_prompt(sender_a, "hi a", "nip17"),
+                bot.handle_agent_prompt(sender_b, "hi b", "nip17"),
+            )
+        self.assertEqual(max_active, 2)
+
+        # Now same sender twice: must serialize (max_active == 1).
+        active = 0
+        max_active = 0
+
+        def serial_agent(prompt, conv_id, **kwargs):
+            nonlocal active, max_active
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.05)
+            with lock:
+                active -= 1
+            return f"ok:{prompt}", None, None
+
+        with (
+            patch.object(nostr_bot, "BOT_STATE_FILE", self.state_file),
+            patch.object(nostr_bot, "run_agent_sync", side_effect=serial_agent),
+        ):
+            await nostr_bot.asyncio.gather(
+                bot.handle_agent_prompt(sender_a, "first", "nip17"),
+                bot.handle_agent_prompt(sender_a, "second", "nip17"),
+            )
+        self.assertEqual(max_active, 1)
 
 
 if __name__ == "__main__":

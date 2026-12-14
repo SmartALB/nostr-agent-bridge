@@ -138,7 +138,7 @@ class MembershipMixin:
                         member_revision=pending["revision"], member_profile=pending["profile"])
                 else:
                     if current["role"] == "operator" and r.GENERAL_AGENT_ENABLED:
-                        async with self._agent_lock:
+                        async with self._sender_agent_context(key):
                             live = self._member(sender)
                             if (not live or live["revision"] != pending["revision"]
                                     or pending["profile"] != self._member_profile(sender)

@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from collections import deque
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -144,6 +144,10 @@ AGENT_TIMEOUT_SECONDS = int(
     os.environ.get("AGENT_TIMEOUT_SECONDS", str(AGY_TIMEOUT_SECONDS))
 )
 MAX_DM_CHUNK = 3500
+SEND_REPLY_MAX_ATTEMPTS = 3
+SEND_REPLY_RETRY_DELAYS: tuple[float, ...] = (1.5, 4.0)
+SEND_REPLY_CHUNK_DELAY_SECONDS = 0.35
+MAX_CONCURRENT_AGENTS = max(1, int(os.environ.get("NOSTR_MAX_CONCURRENT_AGENTS", "2")))
 ADMIN_MAX_FAILS = 5
 ADMIN_LOCKOUT_SECONDS = 300
 ADMIN_PENDING_TTL_SECONDS = 120
@@ -832,23 +836,43 @@ def parse_relays(raw: str) -> list[str]:
     return relays or ["wss://premium.primal.net", "wss://relay.primal.net", "wss://nos.lol"]
 
 
-def chunk_text(text: str, limit: int = MAX_DM_CHUNK) -> list[str]:
+def chunk_text(text: str, limit: int = MAX_DM_CHUNK, *, numbered: bool = True) -> list[str]:
     text = text.strip()
     if len(text) <= limit:
         return [text] if text else ["(Empty response)"]
+    use_numbers = numbered and limit >= 24
+    # Reserve room for "[i/n]\n" prefix (up to 9999 chunks -> 12 chars).
+    inner_limit = limit - 12 if use_numbers else limit
     chunks: list[str] = []
     remaining = text
-    while len(remaining) > limit:
-        cut = remaining.rfind("\n", 0, limit)
-        if cut < limit // 2:
-            cut = remaining.rfind(" ", 0, limit)
-        if cut < limit // 2:
-            cut = limit
+    while len(remaining) > inner_limit:
+        cut = remaining.rfind("\n", 0, inner_limit)
+        if cut < inner_limit // 2:
+            cut = remaining.rfind(" ", 0, inner_limit)
+        if cut < inner_limit // 2:
+            cut = inner_limit
         chunks.append(remaining[:cut].rstrip())
         remaining = remaining[cut:].lstrip()
     if remaining:
         chunks.append(remaining)
+    if use_numbers and len(chunks) > 1:
+        total = len(chunks)
+        return [f"[{idx}/{total}]\n{part}" for idx, part in enumerate(chunks, 1)]
     return chunks
+
+
+def format_uptime(seconds: int) -> str:
+    total = max(0, int(seconds))
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    if days:
+        return f"{days}d {hours}h {minutes}m"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
 
 
 def log_content(text: str, limit: int = 120) -> str:
@@ -1369,7 +1393,8 @@ class NostrAgentBridge(MembershipMixin):
         self.seen_messages = BoundedSeenSet(maxlen=1000)
         self.idempotency = IdempotencyStore(IDEMPOTENCY_DB_FILE)
         self.client = ns.Client()
-        self._agent_lock = asyncio.Lock()
+        self._sender_locks: dict[str, asyncio.Lock] = {}
+        self._agent_semaphore = asyncio.Semaphore(MAX_CONCURRENT_AGENTS)
         self._admin_fails: deque[float] = deque()
         self._admin_lockout_until = 0.0
         self._pending_admin: dict[str, tuple[str, float, str | None, str]] = {}
@@ -1387,6 +1412,30 @@ class NostrAgentBridge(MembershipMixin):
         self._unauthorized_log_times: dict[str, float] = {}
         self._restore_pending_admin()
         self._restore_admin_lockout()
+
+    def _get_sender_lock(self, sender_hex: str) -> asyncio.Lock:
+        locks = getattr(self, "_sender_locks", None)
+        if locks is None:
+            locks = {}
+            self._sender_locks = locks
+        lock = locks.get(sender_hex)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[sender_hex] = lock
+        return lock
+
+    def _get_agent_semaphore(self) -> asyncio.Semaphore:
+        sem = getattr(self, "_agent_semaphore", None)
+        if sem is None:
+            sem = asyncio.Semaphore(MAX_CONCURRENT_AGENTS)
+            self._agent_semaphore = sem
+        return sem
+
+    @asynccontextmanager
+    async def _sender_agent_context(self, sender_hex: str):
+        async with self._get_sender_lock(sender_hex):
+            async with self._get_agent_semaphore():
+                yield
 
     def _log_unauthorized_sender(self, sender: ns.PublicKey, protocol: str) -> None:
         """Log unauthorized senders with bounded memory and per-sender rate limiting."""
@@ -1741,7 +1790,10 @@ class NostrAgentBridge(MembershipMixin):
     async def send_reply(self, recipient: ns.PublicKey, text: str, protocol: str) -> None:
         ok_timeout = timedelta(seconds=8)
         eff_proto = "nip17" if NIP17_ONLY else protocol
-        for part in chunk_text(text):
+        parts = chunk_text(text)
+        total_parts = len(parts)
+        max_attempts = max(1, SEND_REPLY_MAX_ATTEMPTS)
+        for idx, part in enumerate(parts, 1):
             try:
                 if eff_proto == "nip17":
                     rumor = (
@@ -1749,26 +1801,95 @@ class NostrAgentBridge(MembershipMixin):
                         .tags([ns.Tag.public_key(recipient)])
                         .finalize_unsigned(self.bot_pk)
                     )
-                    gw = ns.nip59_make_gift_wrap(self.keys, recipient, rumor)
-                    out = await asyncio.wait_for(self.client.send_event(gw, ok_timeout=ok_timeout), timeout=12)
+                    event_to_send = ns.nip59_make_gift_wrap(self.keys, recipient, rumor)
                 else:
                     enc = ns.nip04_encrypt(self.keys.secret_key(), recipient, part)
-                    ev = (
+                    event_to_send = (
                         ns.EventBuilder(ns.Kind(4), enc)
                         .tags([ns.Tag.public_key(recipient)])
                         .finalize(self.keys)
                     )
-                    out = await asyncio.wait_for(self.client.send_event(ev, ok_timeout=ok_timeout), timeout=12)
-                ok_relays = [str(u) for u in out.success]
-                log.info(
-                    "Reply sent (%s, ok=%s) to %s: %s",
-                    eff_proto,
-                    ok_relays,
-                    recipient.to_bech32()[:16],
-                    log_content(part),
-                )
             except Exception as exc:
-                log.error("Failed to send reply (%s): %s", eff_proto, exc)
+                log.error(
+                    "Failed to build reply chunk %d/%d (%s): %s",
+                    idx,
+                    total_parts,
+                    eff_proto,
+                    exc,
+                )
+                continue
+
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    out = await asyncio.wait_for(
+                        self.client.send_event(event_to_send, ok_timeout=ok_timeout),
+                        timeout=12,
+                    )
+                    ok_relays = [str(u) for u in out.success]
+                    if ok_relays:
+                        log.info(
+                            "Reply sent (%s, chunk=%d/%d, ok=%s) to %s: %s",
+                            eff_proto,
+                            idx,
+                            total_parts,
+                            ok_relays,
+                            recipient.to_bech32()[:16],
+                            log_content(part),
+                        )
+                        break
+                    if attempt < max_attempts:
+                        delay = SEND_REPLY_RETRY_DELAYS[
+                            min(attempt - 1, len(SEND_REPLY_RETRY_DELAYS) - 1)
+                        ]
+                        log.warning(
+                            "Reply chunk %d/%d (%s) not acknowledged by any relay "
+                            "(attempt %d/%d); retrying in %.1fs…",
+                            idx,
+                            total_parts,
+                            eff_proto,
+                            attempt,
+                            max_attempts,
+                            delay,
+                        )
+                        await asyncio.sleep(delay)
+                    else:
+                        log.error(
+                            "Failed to deliver reply chunk %d/%d (%s) to any relay "
+                            "after %d attempts.",
+                            idx,
+                            total_parts,
+                            eff_proto,
+                            max_attempts,
+                        )
+                except Exception as exc:
+                    if attempt < max_attempts:
+                        delay = SEND_REPLY_RETRY_DELAYS[
+                            min(attempt - 1, len(SEND_REPLY_RETRY_DELAYS) - 1)
+                        ]
+                        log.warning(
+                            "Failed to send reply chunk %d/%d (%s, attempt %d/%d): %s; "
+                            "retrying in %.1fs…",
+                            idx,
+                            total_parts,
+                            eff_proto,
+                            attempt,
+                            max_attempts,
+                            exc,
+                            delay,
+                        )
+                        await asyncio.sleep(delay)
+                    else:
+                        log.error(
+                            "Failed to send reply chunk %d/%d (%s) after %d attempts: %s",
+                            idx,
+                            total_parts,
+                            eff_proto,
+                            max_attempts,
+                            exc,
+                        )
+
+            if idx < total_parts and SEND_REPLY_CHUNK_DELAY_SECONDS > 0:
+                await asyncio.sleep(SEND_REPLY_CHUNK_DELAY_SECONDS)
 
     async def handle_agent_prompt(
         self,
@@ -1819,7 +1940,7 @@ class NostrAgentBridge(MembershipMixin):
             last_auto_ts=preview_user.get("auto_last_ts") or None,
         )
 
-        async with self._agent_lock:
+        async with self._sender_agent_context(sender_hex):
             if not member_authorized():
                 await self.send_reply(sender, "🔒 Membership or task permissions changed; no agent started.", protocol)
                 return
@@ -2492,6 +2613,95 @@ class NostrAgentBridge(MembershipMixin):
             request_id=request_id,
         )
 
+    async def _format_bridge_status(self, sender_hex: str) -> str:
+        now_ts = time.time()
+        started_at = int(getattr(self, "started_at", int(now_ts)))
+        lines = [
+            t("status.header", bot_name=getattr(self, "bot_name", "Nostr Agent Bridge")),
+            t("status.uptime", uptime=format_uptime(int(now_ts) - started_at)),
+        ]
+
+        configured_relays = list(getattr(self, "relays", []) or [])
+        client = getattr(self, "client", None)
+        relays_map: dict[Any, Any] | None = None
+        if client is not None and hasattr(client, "relays"):
+            try:
+                relays_map = await client.relays()
+            except Exception as exc:
+                log.debug("Could not query relay status: %s", exc)
+        if isinstance(relays_map, dict) and relays_map:
+            connected = 0
+            offline: list[str] = []
+            for url, relay in relays_map.items():
+                if _is_relay_connected(relay.status()):
+                    connected += 1
+                else:
+                    offline.append(str(url))
+            lines.append(t("status.relays", connected=connected, total=len(relays_map)))
+            if offline:
+                lines.append(t("status.relays_offline", relays=", ".join(offline)))
+        else:
+            lines.append(t("status.relays_unavailable", total=len(configured_relays)))
+
+        state = load_bot_state()
+        user_state = sender_ai_state(state, sender_hex)
+        configured_mode = str(user_state.get("model_mode") or "auto")
+        lines.append(t("status.backend", backend=AGENT_BACKEND, mode=configured_mode))
+        if admin_backend_ready():
+            lines.append(t("status.admin_enabled", profile=admin_approval_profile()))
+        else:
+            lines.append(t("status.admin_disabled"))
+
+        cooldown_parts: list[str] = []
+        for model_key, until_ts in sorted((state.get("exhausted_models") or {}).items()):
+            try:
+                until_f = float(until_ts)
+            except (TypeError, ValueError):
+                continue
+            if until_f > now_ts:
+                until_str = datetime.fromtimestamp(until_f).strftime("%H:%M")
+                cooldown_parts.append(f"{model_key} (quota until {until_str})")
+        for model_key, until_ts in sorted((state.get("transient_models") or {}).items()):
+            try:
+                until_f = float(until_ts)
+            except (TypeError, ValueError):
+                continue
+            if until_f > now_ts:
+                until_str = datetime.fromtimestamp(until_f).strftime("%H:%M:%S")
+                cooldown_parts.append(f"{model_key} (transient until {until_str})")
+        if cooldown_parts:
+            lines.append(t("status.cooldowns", details=", ".join(cooldown_parts)))
+        else:
+            lines.append(t("status.cooldowns_none"))
+
+        plugins = list(getattr(self, "plugins", ()) or ())
+        if plugins:
+            lines.append(
+                t(
+                    "status.plugins",
+                    count=len(plugins),
+                    names=", ".join(spec.name for spec in plugins),
+                )
+            )
+        else:
+            lines.append(t("status.plugins_none"))
+
+        member_count = 0
+        try:
+            member_count = len(self._user_store().list_public())
+        except Exception:
+            member_count = 0
+        lines.append(t("status.members", count=member_count))
+
+        pending_count = (
+            len(getattr(self, "_pending_admin", {}) or {})
+            + len(getattr(self, "_pending_plugin", {}) or {})
+            + len(getattr(self, "_pending_plugin_mgmt", {}) or {})
+            + len(getattr(self, "_pending_member", {}) or {})
+        )
+        lines.append(t("status.pending_2fa", count=pending_count))
+        return "\n".join(lines)
+
     async def handle_command(
         self,
         sender: ns.PublicKey,
@@ -2930,6 +3140,10 @@ class NostrAgentBridge(MembershipMixin):
                 )
             return
 
+        if is_single_word and first == "/status":
+            await self.send_reply(sender, await self._format_bridge_status(sender_hex), protocol)
+            return
+
         if is_single_word and first in ("new", "/new", "reset", "/reset"):
             save_sender_ai_state(sender_hex, {"conversation_id": ""})
             await self.send_reply(sender, "🔄 Started a new agent session (context reset).", protocol)
@@ -2939,6 +3153,7 @@ class NostrAgentBridge(MembershipMixin):
             help_lines = [f"🤖 {self.bot_name}"]
             help_lines.extend(
                 [
+                    "• /status — show bridge health, relays, cooldowns and plugins",
                     "• plugins — list enabled plugins (`plugins commands` / `plugins befehle` for plugin commands)",
                     "• route <request> — show routing and fallback chain without calling a model",
                     "• model — show or change model mode",

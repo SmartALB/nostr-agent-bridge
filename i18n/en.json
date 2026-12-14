@@ -42,5 +42,19 @@
   "plugins.mgmt_cancelled": "❎ Pending plugin {action} ({name}) cancelled.",
   "plugins.run_cancelled": "❎ Pending plugin action ({name}) cancelled.",
   "plugins.mgmt_failed": "❌ Plugin {action} failed: {error}",
-  "plugins.run_failed": "❌ Plugin ({name}): {error}"
+  "plugins.run_failed": "❌ Plugin ({name}): {error}",
+  "status.header": "📊 {bot_name} status",
+  "status.uptime": "• Uptime: {uptime}",
+  "status.relays": "• Relays: {connected}/{total} connected",
+  "status.relays_offline": "• Offline relays: {relays}",
+  "status.relays_unavailable": "• Relays: {total} configured (live status unavailable)",
+  "status.backend": "• Backend: {backend} (model mode: {mode})",
+  "status.admin_enabled": "• Admin 2FA: enabled ({profile})",
+  "status.admin_disabled": "• Admin 2FA: disabled",
+  "status.cooldowns": "• Model cooldowns: {details}",
+  "status.cooldowns_none": "• Model cooldowns: none",
+  "status.plugins": "• Plugins: {count} enabled ({names})",
+  "status.plugins_none": "• Plugins: 0 enabled",
+  "status.members": "• Members: {count} registered",
+  "status.pending_2fa": "• Pending 2FA approvals: {count}"
 }
